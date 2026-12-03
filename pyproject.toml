@@ -12,12 +12,28 @@ dependencies = [
     "uvicorn[standard]>=0.55.0",
 ]
 
-[project.scripts]
-pulse-coach = "pulse_coach:main"
-
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]
 build-backend = "uv_build"
 
 [tool.uv]
 package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle：缩进/空格/逗号等风格错误
+    "F",  # pyflakes：未使用导入、未定义名字、重复定义
+    "I",  # isort：import 排序
+    "B",  # bugbear：常见 bug 模式（如可变默认参数）
+    "UP", # pyupgrade：过时写法升级为现代语法
+]
+
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+]

@@ -1,6 +1,10 @@
 from fastapi import FastAPI
 
-app = FastAPI(title = "pulse-agent Agent API")
+import app.common.exceptions as exceptions
+
+app = FastAPI(title="pulse-agent Agent API")
+exceptions.register_exception_handlers(app)
+
 
 @app.get("/")
 def health_check():
