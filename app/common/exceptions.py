@@ -103,11 +103,11 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 def register_exception_handlers(app: FastAPI) -> None:
     """在 main.py 中调用一次，注册全部异常处理器"""
     # 处理器按异常精确收窄了参数类型，注册时 cast 放宽到框架要求的签名（运行时为空操作）
-    app.add_exception_handler(AppException, cast(ExceptionHandler, app_exception_handler))
+    app.add_exception_handler(AppException, cast(ExceptionHandler, cast(object, app_exception_handler)))
     app.add_exception_handler(
-        StarletteHTTPException, cast(ExceptionHandler, http_exception_handler)
+        StarletteHTTPException, cast(ExceptionHandler, cast(object, http_exception_handler))
     )
     app.add_exception_handler(
-        RequestValidationError, cast(ExceptionHandler, validation_exception_handler)
+        RequestValidationError, cast(ExceptionHandler, cast(object, validation_exception_handler))
     )
     app.add_exception_handler(Exception, cast(ExceptionHandler, unhandled_exception_handler))
