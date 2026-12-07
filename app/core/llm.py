@@ -1,10 +1,12 @@
 from typing import Literal
 
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from app.common.exceptions import AppException, ErrorCode
 from app.core.config import settings
+from app.core.mock_llm import FakeStructuredChatModel
 
 
 def _unwrap_secret(value: SecretStr | None) -> str:
@@ -38,8 +40,16 @@ def get_llm(
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
-) -> ChatOpenAI:
-    """统一模型工厂，优先级：BYOK 入参 > VLM 配置(仅 vision) > 主模型默认配置。"""
+    use_mock: bool = False,
+) -> BaseChatModel:
+    """统一模型工厂。
+
+    优先级：显式 Mock 切面 > BYOK 入参 > VLM 配置(仅 vision) > 主模型默认配置。
+    安全铁律（ADR-11）：缺 Key 时严禁静默降级至 Mock，必须抛出 LLM_NOT_CONFIGURED。
+    """
+    if use_mock or settings.mock_mode:
+        return FakeStructuredChatModel()
+
     byok = _resolve_byok(api_key, base_url, model)
     if byok is not None:
         resolved_key, resolved_url, resolved_model = byok

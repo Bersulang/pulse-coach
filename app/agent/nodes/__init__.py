@@ -29,4 +29,5 @@ def get_node_llm(
         api_key=configurable.get("byok_api_key"),
         base_url=configurable.get("byok_base_url"),
         model=configurable.get("byok_model"),
+        use_mock=bool(configurable.get("use_mock", False)),
     )
