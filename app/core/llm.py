@@ -7,7 +7,31 @@ from app.common.exceptions import AppException, ErrorCode
 from app.core.config import settings
 
 
-# 基础设施层，发起模型调用
+def _unwrap_secret(value: SecretStr | None) -> str:
+    """安全解包 SecretStr，None 或纯空白统一返回空串。"""
+    return value.get_secret_value().strip() if value is not None else ""
+
+
+def _resolve_byok(
+    api_key: str | None,
+    base_url: str | None,
+    model: str | None,
+) -> tuple[str, str, str] | None:
+    """BYOK 三元联动校验：任一参数非空时，三者必须同时提供。"""
+    key = (api_key or "").strip()
+    url = (base_url or "").strip()
+    mdl = (model or "").strip()
+
+    if not any((key, url, mdl)):
+        return None
+    if not all((key, url, mdl)):
+        raise AppException(
+            ErrorCode.INVALID_BYOK_CONFIG,
+            "BYOK 模式下必须同时提供 api_key、base_url 和 model",
+        )
+    return key, url, mdl
+
+
 def get_llm(
     task_type: Literal["text", "vision"] = "text",
     temperature: float = 0.2,
@@ -15,10 +39,17 @@ def get_llm(
     base_url: str | None = None,
     model: str | None = None,
 ) -> ChatOpenAI:
-    use_vlm = task_type == "vision"
-    resolved_key = api_key or (settings.vlm_api_key if use_vlm else None) or settings.llm_api_key
-    resolved_url = base_url or (settings.vlm_base_url if use_vlm else None) or settings.llm_base_url
-    resolved_model = model or (settings.vlm_model if use_vlm else None) or settings.llm_model
+    """统一模型工厂，优先级：BYOK 入参 > VLM 配置(仅 vision) > 主模型默认配置。"""
+    byok = _resolve_byok(api_key, base_url, model)
+    if byok is not None:
+        resolved_key, resolved_url, resolved_model = byok
+    else:
+        use_vlm = task_type == "vision"
+        resolved_key = (_unwrap_secret(settings.vlm_api_key) if use_vlm else "") or _unwrap_secret(
+            settings.llm_api_key
+        )
+        resolved_url = (settings.vlm_base_url if use_vlm else None) or settings.llm_base_url
+        resolved_model = (settings.vlm_model if use_vlm else None) or settings.llm_model
 
     if not resolved_key:
         raise AppException(ErrorCode.LLM_NOT_CONFIGURED)

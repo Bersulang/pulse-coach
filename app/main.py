@@ -1,11 +1,11 @@
 from fastapi import FastAPI
 
-import app.common.exceptions as exceptions
+from app.common.exceptions import register_exception_handlers
 
-app = FastAPI(title="pulse-agent Agent API")
-exceptions.register_exception_handlers(app)
+app = FastAPI(title="Pulse-Coach API", version="0.1.0")
+register_exception_handlers(app)
 
 
 @app.get("/")
-def health_check():
-    return {"status": "ok", "message": "pulse-agent backend is running!"}
+def health_check() -> dict[str, str]:
+    return {"status": "ok", "message": "Pulse-Coach backend is running!"}
