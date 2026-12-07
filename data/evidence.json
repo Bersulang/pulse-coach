@@ -1,0 +1,92 @@
+[
+  {
+    "evidence_id": "ISSN_PRO_2017_01",
+    "citation": "Jäger et al., JISSN (2017) - Position Stand: Protein and Exercise",
+    "doi": "10.1186/s12970-017-0177-8",
+    "applicable_goals": ["fat_loss", "weight_loss", "hypertrophy", "recomposition", "strength"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["protein", "muscle", "deficit", "hypertrophy", "LBM", "蛋白"],
+    "conclusion": "抗阻训练人群每日摄入 1.4-2.0 g/kg 蛋白质可有效支持肌肉合成；热量缺口期可提高至 2.3-3.1 g/kg 瘦体重以最大程度保留瘦体重。"
+  },
+  {
+    "evidence_id": "MORTON_PRO_2018_01",
+    "citation": "Morton et al., Br J Sports Med (2018) - Protein Supplementation Meta-Analysis",
+    "doi": "10.1136/bjsports-2017-097608",
+    "applicable_goals": ["hypertrophy", "strength", "recomposition"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["protein", "hypertrophy", "strength", "meta-analysis", "1.6"],
+    "conclusion": "蛋白质摄入提升至约 1.62 g/kg/天 时对抗阻训练引起的瘦体重增长收益趋于平台，超过该阈值在热量平衡或盈余期边际收益递减。"
+  },
+  {
+    "evidence_id": "SCHOENFELD_VOL_2017_01",
+    "citation": "Schoenfeld et al., J Sports Sci (2017) - Weekly Resistance Volume Dose-Response",
+    "doi": "10.1080/02640414.2016.1210197",
+    "applicable_goals": ["hypertrophy", "recomposition", "fat_loss"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["volume", "sets", "hypertrophy", "weekly", "容量", "组数"],
+    "conclusion": "每周单肌群有效训练组数与肌肥大呈明显剂量效应，每周 10 组以上显著优于低于 5 组，通常推荐落在 10-20 组/周区间。"
+  },
+  {
+    "evidence_id": "SCHOENFELD_REST_2016_01",
+    "citation": "Schoenfeld et al., J Strength Cond Res (2016) - Longer Interset Rest Periods",
+    "doi": "10.1519/JSC.0000000000001272",
+    "applicable_goals": ["strength", "hypertrophy"],
+    "population": ["intermediate", "advanced"],
+    "keywords": ["rest", "strength", "hypertrophy", "180s", "组间休息", "力量"],
+    "conclusion": "相比 1 分钟短间歇，3 分钟（180 秒）长组间休息能维持更高的多关节复合动作负荷与总容量，对绝对力量与肌肥大提升更有利。"
+  },
+  {
+    "evidence_id": "SCHOENFELD_LOAD_2017_01",
+    "citation": "Schoenfeld et al., J Strength Cond Res (2017) - Low- vs High-Load Resistance Training",
+    "doi": "10.1519/JSC.0000000000002200",
+    "applicable_goals": ["strength", "hypertrophy", "recomposition"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["load", "reps", "1RM", "strength", "hypertrophy", "次数区间"],
+    "conclusion": "只要接近力竭，中高与中低负荷均可诱发相近的肌肥大效果，但绝对 1RM 力量提升显著依赖于高负荷（1-5 次大重量）专项训练。"
+  },
+  {
+    "evidence_id": "HELMS_CUT_2014_01",
+    "citation": "Helms et al., JISSN (2014) - Evidence-Based Contest Prep Nutrition",
+    "doi": "10.1186/1550-2783-11-20",
+    "applicable_goals": ["fat_loss", "weight_loss"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["deficit", "fat_loss", "weight_loss", "rate", "减脂", "减重速率"],
+    "conclusion": "将每周减重速率控制在体重的 0.5%-1.0% 区间并配合高蛋白与抗阻训练，比激进节食更有利于保留瘦体重与运动表现。"
+  },
+  {
+    "evidence_id": "BYRNE_DIETBREAK_2018_01",
+    "citation": "Byrne et al., Int J Obes (2018) - MATADOR Intermittent Energy Restriction",
+    "doi": "10.1038/ijo.2017.206",
+    "applicable_goals": ["fat_loss", "weight_loss"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["diet_break", "metabolic", "adaptation", "deficit", "平台期", "休息周"],
+    "conclusion": "长周期热量缺口中穿插阶段性维持热量休息（Diet Break），有助于缓解静息代谢率适应性下降并提升减脂持续依从性。"
+  },
+  {
+    "evidence_id": "ACSM_PROG_2009_01",
+    "citation": "ACSM (2009) - Position Stand: Progression Models in Resistance Training",
+    "doi": "10.1249/MSS.0b013e3181915670",
+    "applicable_goals": ["strength", "hypertrophy", "weight_loss", "endurance_longevity"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["progression", "double_progression", "novice", "渐进超负荷", "加重"],
+    "conclusion": "当训练者能在既定次数区间上限稳定完成且保持标准动作质量时，按 2%-10%（小肌群 2.5%-5%）递增负荷可实现安全渐进超负荷。"
+  },
+  {
+    "evidence_id": "SEILER_POLAR_2010_01",
+    "citation": "Seiler, Int J Sports Physiol Perform (2010) - Polarized Endurance Intensity Distribution",
+    "doi": "10.1123/ijspp.5.3.276",
+    "applicable_goals": ["endurance_longevity", "weight_loss"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["endurance", "zone2", "hiit", "polarized", "cardio", "有氧", "心肺"],
+    "conclusion": "约 80% 低强度有氧（Zone 2）配合约 20% 高强度间歇的极化训练分布，能在控制中枢与关节疲劳的前提下最大化有氧能力与长期健康收益。"
+  },
+  {
+    "evidence_id": "BARAKAT_RECOMP_2020_01",
+    "citation": "Barakat et al., Strength Cond J (2020) - Body Recomposition Review",
+    "doi": "10.1519/SSC.0000000000000584",
+    "applicable_goals": ["recomposition"],
+    "population": ["novice", "intermediate", "advanced"],
+    "keywords": ["recomposition", "maintenance", "protein", "体型重组", "增肌减脂"],
+    "conclusion": "新手、回归训练者及较高体脂人群在接近维持热量、高蛋白摄入（≥2.0 g/kg）与渐进抗阻条件下可实现同步减脂增肌；评估应结合力量与围度而非单看体重。"
+  }
+]
