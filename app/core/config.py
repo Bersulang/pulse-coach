@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # mock模式配置，用于网页沙盒环境
     mock_mode: bool = False
 
+    # 鉴权签名密钥与 BYOK SSRF 策略（线上默认仅放行官方 Provider 白名单）
+    auth_secret_key: SecretStr = SecretStr("dev-only-change-me-in-production")
+    allow_custom_byok_hosts: bool = False
+
     # 指向项目根目录的 .env，与启动目录无关
     model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
