@@ -26,8 +26,16 @@ class Settings(BaseSettings):
     auth_secret_key: SecretStr = SecretStr("dev-only-change-me-in-production")
     allow_custom_byok_hosts: bool = False
 
+    # PostgreSQL 持久化连接串（SQLAlchemy + psycopg3 异步/同步统一驱动）
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/pulse_coach"
+
     # 指向项目根目录的 .env，与启动目录无关
     model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
+
+    @property
+    def psycopg_dsn(self) -> str:
+        """供 langgraph-checkpoint-postgres / psycopg_pool 使用的标准 libpq DSN。"""
+        return self.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
 settings = Settings()
