@@ -402,14 +402,14 @@ class SvgCanvas:
 def build_01_architecture() -> str:
     svg = SvgCanvas(1400, 925)
     svg.header(
-        eyebrow="01 · ARCHITECTURE OVERVIEW",
+        eyebrow="01 · ARCHITECTURE OVERVIEW (v1.3)",
         title="Pulse-Coach 系统全景分层架构",
-        subtitle="冷热分层 (0-Token 哨兵) · 确定性代码驯服 LLM · 双锚定零幻觉 · 状态可回退",
+        subtitle="冷热分层 (0-Token 哨兵) · 跨链路医疗熔断 · 三锚定零幻觉 · PostgreSQL SSOT",
         legend=[
             ("交互 / HITL", "orange"),
             ("确定性代码", "blue"),
             ("LLM / VLM", "purple"),
-            ("风控回退", "red"),
+            ("风控兜底", "red"),
             ("数据底座", "slate"),
         ],
     )
@@ -425,10 +425,10 @@ def build_01_architecture() -> str:
     svg.band(lx, y1, lw, bh, "前端交互层  (Next.js + Tailwind · Mobile-First)", "orange", badge="L1")
     w4 = (lw - 28 - 16 * 3) / 4
     l1_cards = [
-        ("建档 & 日历工作台", ["Tier 1 建档 · Tier 2 渐进补全", "Generative UI · DOI 浮卡"], "HITL"),
+        ("建档 & 日历工作台", ["Tier 1 含 PAR-Q 显式确认", "Generative UI · DOI 浮卡"], "HITL"),
         ("Keep 风格跟练播放器", ["双帧动图 + SVG 肌群热力图", "语音口令 · 完赛 RPE 打卡"], "Web"),
-        ("拍照 / 口述记餐", ["VLM 滑块微调确认", "新手 1 秒粗略快记"], "多模态"),
-        ("Mock 沙盒 & BYOK", ["滑块模拟 HRV/睡眠调课", "本地密钥请求头透传"], "BYOK"),
+        ("拍照 / 口述记餐", ["VLM 滑块微调 · 幂等确认", "新手 1 秒粗略快记"], "多模态"),
+        ("Mock 沙盒 & BYOK", ["显式沙盒零成本自愈演示", "本地密钥请求头透传"], "BYOK"),
     ]
     for i, (t, lines, tag) in enumerate(l1_cards):
         svg.card(lx + 14 + i * (w4 + 16), y1 + 38, w4, ch, t, lines, "orange", tag=tag, line_gap=17.0)
@@ -438,9 +438,9 @@ def build_01_architecture() -> str:
     svg.band(lx, y2, lw, bh, "网关与事件哨兵层  (FastAPI + Always-On Sentinel)", "blue", badge="L2")
     w3 = (lw - 28 - 16 * 2) / 3
     l2_cards = [
-        ("HTTP / SSE & BYOK 路由", ["业务 CRUD · SSE 流式进度", "get_llm 多模型路由与降级"], "网关"),
-        ("穿戴 Webhook 验签", ["iOS 快捷指令 Bearer 鉴权", "Apple Health / export.xml"], "鉴权"),
-        ("确定性阈值哨兵", ["常规信号 0-Token 静默落库", "越界才发领域事件唤醒图"], "0 Token"),
+        ("HTTP / 解耦 SSE & BYOK", ["鉴权防 IDOR · SSRF 白名单", "后台 Task 与 SSE 订阅解耦"], "网关"),
+        ("穿戴 Webhook & 幂等", ["独立 Token 哈希 · 幂等去重", "Apple Health / export.xml"], "鉴权"),
+        ("跨链路安全 & 阈值哨兵", ["原文高危词预检 · 常规 0 Token", "越界才发领域事件唤醒图"], "0 Token"),
     ]
     for i, (t, lines, tag) in enumerate(l2_cards):
         svg.card(lx + 14 + i * (w3 + 16), y2 + 38, w3, ch, t, lines, "blue", tag=tag, line_gap=17.0)
@@ -459,23 +459,23 @@ def build_01_architecture() -> str:
 
     # L4
     y4 = y3 + bh + gap
-    svg.band(lx, y4, lw, bh, "确定性工具与双锚定层  (代码驯服模型 · 0 幻觉)", "blue", badge="L4")
+    svg.band(lx, y4, lw, bh, "确定性工具与三锚定层  (代码驯服模型 · 0 幻觉)", "blue", badge="L4")
     l4_cards = [
-        ("BMR / TDEE 降级算力", ["体脂 → 围度 → Mifflin 降级", "纯代码算宏量 + 置信度"], "0 Token", False),
-        ("动作库硬过滤", ["器材 / 伤病 / 冲击 SQL 硬滤", "exercise_id 校验 + 媒体回填"], "0% 违规", False),
-        ("循证知识检索", ["ISSN/ACSM 规则 + Meta RAG", "evidence_id 防伪 + DOI 回填"], "0 伪造", False),
-        ("食物查表 & 视频 MCP", ["中餐 / USDA 精准热量查表", "教学视频仅主动追问触发"], "按需 MCP", True),
+        ("BMR/TDEE 降级钳位", ["体脂 → 围度 → Mifflin 降级", "BMR 源头钳位 + 置信度"], "0 Token", False),
+        ("动作与食物硬过滤", ["器材/伤病/冲击/过敏原硬滤", "0% 违规 · 0% 过敏原泄露"], "三锚定", False),
+        ("内存循证检索", ["ISSN/ACSM + 精选 JSON", "0 Embedding · 兼容 BYOK"], "0 伪造", False),
+        ("营养精算 & 视频 MCP", ["food_id 代码精算热量宏量", "教学视频仅主动追问触发"], "按需 MCP", True),
     ]
     for i, (t, lines, tag, is_dashed) in enumerate(l4_cards):
         svg.card(lx + 14 + i * (w4 + 16), y4 + 38, w4, ch, t, lines, "blue", tag=tag, dashed=is_dashed, line_gap=17.0)
 
     # L5
     y5 = y4 + bh + gap
-    svg.band(lx, y5, lw, bh, "长期记忆与数据底座  (PostgreSQL + 本地静态库)", "slate", badge="L5")
+    svg.band(lx, y5, lw, bh, "长期记忆与数据底座  (PostgreSQL SSOT + 静态库)", "slate", badge="L5")
     l5_cards = [
-        ("PostgreSQL 业务表", ["画像 · 训练日历与打卡日志", "饮食流水 · 穿戴遥测日志"], "持久化"),
-        ("pgvector & 本地 JSON", ["30~50 篇 Meta 向量索引", "exercises / evidence / foods"], "知识库"),
-        ("LangGraph Checkpointer", ["图状态快照 · HITL 断点续传", "Time-Travel 状态回退"], "状态机"),
+        ("PostgreSQL SSOT 业务表", ["9 表 · 单生效索引 · 乐观锁", "幂等表 · SKIP LOCKED 队列"], "持久化"),
+        ("只读内存静态库 (JSON)", ["exercises / foods / evidence", "启动强校验 · 0 外部依赖"], "知识库"),
+        ("PG Checkpointer (TTL)", ["白名单序列化 · 24h/1h TTL", "断点续传 · 重启零丢失"], "状态机"),
     ]
     for i, (t, lines, tag) in enumerate(l5_cards):
         svg.card(lx + 14 + i * (w3 + 16), y5 + 38, w3, ch, t, lines, "slate", tag=tag, line_gap=17.0)
@@ -487,8 +487,8 @@ def build_01_architecture() -> str:
     svg.arrow([(375, y2 + bh), (375, y3)], "purple", label="热路径：越界事件按需唤醒", label_xy=(375, y2 + bh + gap / 2), stroke_width=2.4)
     svg.arrow([(775, y3), (775, y2 + bh)], "orange", label="节点状态 & interrupt() 挂起", label_xy=(775, y2 + bh + gap / 2), dashed=True)
 
-    svg.arrow([(578, y3 + bh), (578, y4)], "blue", label="确定性工具 · 双锚定校验 · 按需 MCP", label_xy=(578, y3 + bh + gap / 2))
-    svg.arrow([(578, y4 + bh), (578, y5)], "slate", label="SQL 硬滤 · 向量检索 · 本地库回填", label_xy=(578, y4 + bh + gap / 2))
+    svg.arrow([(578, y3 + bh), (578, y4)], "blue", label="确定性工具 · 三锚定校验 · 按需 MCP", label_xy=(578, y3 + bh + gap / 2))
+    svg.arrow([(578, y4 + bh), (578, y5)], "slate", label="内存硬滤 · 乐观锁事务 · Checkpointer", label_xy=(578, y4 + bh + gap / 2))
 
     # 右侧双轨旁路 (与 L2 / L3 顶部严丝合缝对齐)
     rx = 1146
@@ -503,11 +503,11 @@ def build_01_architecture() -> str:
     svg.arrow([(lx + lw, y2 + 63), (rx, y2 + 63)], "blue", stroke_width=2.4)
     svg.arrow([(rx + rw, y2 + 78), (1368, y2 + 78), (1368, y5 + 88), (lx + lw, y5 + 88)], "blue", stroke_width=2.4)
 
-    svg.band(rx, y3, rw, 148, "风控与回退", "red", badge="护栏", dashed=True)
+    svg.band(rx, y3, rw, 148, "风控与兜底", "red", badge="护栏", dashed=True)
     svg.card(
         rx + 12, y3 + 38, rw - 24, 98,
-        "冲突自愈 & 回滚",
-        ["校验失败打回重写 (≤3次)", "Checkpointer 快照回退", "零上下文污染"],
+        "熔断 · 自愈 · 兜底",
+        ["PAR-Q 红线 0-Token 短路", "定向单边重跑 (≤3 次)", "SafeFallback 零违规模板"],
         "red", dashed=True, tint_bg=True, line_gap=17.5,
     )
     svg.arrow([(lx + lw, y3 + 63), (rx, y3 + 63)], "red", dashed=True, stroke_width=2.2)
@@ -522,14 +522,14 @@ def build_01_architecture() -> str:
 def build_02_plan_generation() -> str:
     svg = SvgCanvas(1400, 680)
     svg.header(
-        eyebrow="02 · PHASE 1 CORE WORKFLOW",
+        eyebrow="02 · PHASE 1 CORE WORKFLOW (v1.3)",
         title="主规划生成闭环 (PlanGenerationGraph)",
-        subtitle="Phase 1 核心施工图 · Tier 1 准入 → 0-Token 硬滤 → 并行双专家 → 主教练冲突仲裁 → 双锚定 HITL",
+        subtitle="Phase 1 施工图 · 原文熔断 → 三库硬滤 → Send() 并行专家 → 定向单边仲裁 → 三锚定 HITL",
         legend=[
             ("交互 / HITL", "orange"),
             ("确定性代码", "blue"),
             ("专家 Agent", "purple"),
-            ("冲突打回", "red"),
+            ("熔断 / 打回", "red"),
             ("落库生效", "green"),
         ],
     )
@@ -545,45 +545,45 @@ def build_02_plan_generation() -> str:
     for cx, cw, title, theme, badge in cols:
         svg.band(cx, col_y, cw, col_h, title, theme, badge=badge)
 
-    # --- S1：笔直向下的主轴，充裕内边距绝不压边 ---
+    # --- S1：笔直向下的主轴，含医疗安全熔断闸门 ---
     svg.card(
-        48, 160, 264, 76,
-        "建档 / 开启新周期",
-        ["OnboardingSubmitted", "接收对话或表单画像"],
-        "orange", step="1", tag="入口", line_gap=17.0,
+        48, 158, 264, 96,
+        "IntakeNode · Patch 建档",
+        ["原文高危词 0-Token 预检", "Patch 合并 · 保留前轮字段", "强检 Tier 1 含 PAR-Q 确认"],
+        "purple", step="1", tag="LLM", line_gap=17.5,
     )
     svg.card(
-        48, 264, 264, 96,
-        "IntakeNode · 画像提取",
-        ["结构化写入 UserProfile", "强检 Tier 1 · 顺带捕获 Tier 2", "缺项则暂停追问补齐"],
-        "purple", step="2", tag="LLM", line_gap=17.5,
+        48, 282, 264, 92,
+        "SafetyTriageGate · 熔断",
+        ["PAR-Q+ 红线 / BMI < 15 拦截", "命中立即短路 → END 就医", "防 Prompt 注入绕过约束"],
+        "red", step="2", tag="0 Token", tint_bg=True, line_gap=17.0,
     )
     svg.card(
         48, 404, 264, 152,
         "StrategyAndToolsNode",
         [
-            "• GoalPolicy 6 大目标红线",
-            "• BMR/TDEE 三级降级算力",
-            "• 动作库 SQL 硬滤 (0 违规)",
-            "• 权威 Meta 循证 RAG 检索",
-            "• 输出合法 ID 白名单",
+            "• GoalPolicy + BMR 源头钳位",
+            "• 动作库硬滤 (空池转诊终态)",
+            "• 食物过敏原硬滤 (0% 泄露)",
+            "• 0-Embedding 内存循证检索",
+            "• 输出三锚定合法 ID 白名单",
         ],
         "blue", step="3", tag="0 Token", line_gap=18.0,
     )
-    svg.pill_label(180, 602, "未满 Tier 1 阻塞追问 · 满足即放行", theme="orange")
+    svg.pill_label(180, 602, "高危短路 END · 缺项暂停追问", theme="red")
 
-    svg.arrow([(180, 236), (180, 264)], "orange")
-    svg.arrow([(180, 360), (180, 404)], "green", label="Tier 1 完整", label_xy=(180, 382))
+    svg.arrow([(180, 254), (180, 282)], "orange")
+    svg.arrow([(180, 374), (180, 404)], "green", label="安全放行", label_xy=(180, 389))
 
-    # --- S2：严格与 S3 对齐的并行双专家 ---
+    # --- S2：严格与 S3 对齐的 Send() 并行双专家 ---
     svg.card(
         372, 226, 264, 134,
         "体能教练 Agent",
         [
-            "WorkoutPlannerAgent",
+            "WorkoutPlanner (Draft DTO)",
             "• 只从白名单选 exercise_id",
             "• 输出组数 / 次数 / 休间",
-            "• 严守器材与关节禁忌",
+            "• PHI 脱敏 · 严守关节禁忌",
         ],
         "purple", step="4A", tag="并行", line_gap=18.0,
     )
@@ -591,14 +591,14 @@ def build_02_plan_generation() -> str:
         372, 396, 264, 134,
         "运动营养师 Agent",
         [
-            "DietitianAgent",
-            "• 贴合热量与蛋白下限配餐",
-            "• 适配忌口与做饭条件",
+            "DietitianAgent (Draft DTO)",
+            "• 只选 food_id + 克重 (禁口算)",
+            "• 0% 过敏原 · 适配烹饪条件",
             "• 仅引用检索 evidence_id",
         ],
         "purple", step="4B", tag="并行", line_gap=18.0,
     )
-    svg.pill_label(504, 598, "Fan-out / Fan-in 并行 · 降延迟", theme="purple")
+    svg.pill_label(504, 598, "Send() 动态并行 · 仅写各自 Draft", theme="purple")
 
     svg.arrow([(312, 474), (340, 474), (340, 293), (372, 293)], "blue")
     svg.arrow([(340, 463), (372, 463)], "blue")
@@ -606,11 +606,11 @@ def build_02_plan_generation() -> str:
     # --- S3：两关校验 + 底部安全兜底 ---
     svg.card(
         696, 226, 272, 134,
-        "代码硬规则校验",
+        "代码精算与硬规则校验",
         [
-            "HeadCoachValidator · 第 1 关",
-            "• O(1) 校验动作与引文 ID",
-            "• 热量误差 ≤ ±5% · 蛋白达标",
+            "HeadCoachValidator (defer=True)",
+            "• food_id 精算热量 ±5% · BMR",
+            "• O(1) 三锚定 ID + 过敏原校验",
             "• 力量休间 ≥ 180s 等红线",
         ],
         "blue", step="5A", tag="0 Token", line_gap=18.0,
@@ -621,14 +621,14 @@ def build_02_plan_generation() -> str:
         [
             "HeadCoachValidator · 第 2 关",
             "• 拦截「高缺口 + 高容量」过载",
-            "• 写入 validation_errors",
+            "• 输出 ValidationIssue(target)",
         ],
         "red", step="5B", tag="仲裁", line_gap=18.0,
     )
     svg.card(
         696, 548, 272, 78,
-        "保守安全模板兜底",
-        ["达到重试上限 (retries = 3)", "回退安全基线并告警，防死循环"],
+        "SafeFallbackNode 安全兜底",
+        ["retries = 3 触发 · 纯代码组装", "过敏原安全 + 误差 <0.1% 模板"],
         "red", tag="兜底", dashed=True, tint_bg=True, line_gap=17.0,
     )
 
@@ -636,11 +636,11 @@ def build_02_plan_generation() -> str:
     svg.arrow([(636, 463), (664, 463), (664, 326), (696, 326)], "purple")
     svg.arrow([(832, 360), (832, 396)], "red")
 
-    # 顶部打回重试红虚线（高悬于 176px 走廊，零干扰）
+    # 顶部打回重试红虚线（高悬于 174px 走廊，零干扰）
     svg.arrow(
         [(832, 226), (832, 174), (504, 174), (504, 226)],
         "red",
-        label="失败 (retries < 3) → 携带 errors 打回重写",
+        label="失败 (retries < 3) → Send() 定向单边重跑",
         label_xy=(668, 174),
         dashed=True,
         stroke_width=2.2,
@@ -650,11 +650,11 @@ def build_02_plan_generation() -> str:
     # --- S4：紧凑对齐 3 卡片 ---
     svg.card(
         1054, 168, 298, 108,
-        "Hydration 确定性回填",
+        "Hydration 三锚定回填",
         [
-            "• 凭 exercise_id 补双帧图 + 肌群图",
-            "• 凭 evidence_id 补标题与真实 DOI",
-            "• 100% 后端确定性装配，0 幻觉",
+            "• exercise_id 补双帧图 + 肌群",
+            "• food_id 精算每餐热量与宏量",
+            "• evidence_id 补标题与真实 DOI",
         ],
         "blue", step="6", tag="0 Token", line_gap=18.0,
     )
@@ -662,19 +662,19 @@ def build_02_plan_generation() -> str:
         1054, 326, 298, 114,
         "HITL 挂起审批 interrupt()",
         [
-            "• Checkpointer 保存状态快照",
-            "• SSE 推前端交互卡片供微调",
-            "• 确认后触发 Command(resume)",
+            "• PG Checkpointer 白名单快照",
+            "• 解耦 SSE 推卡 · 重启可恢复",
+            "• 确认触发 Command(resume)",
         ],
         "orange", step="7", tag="可回退", line_gap=18.0,
     )
     svg.card(
         1054, 496, 298, 110,
-        "正式落库生效",
+        "乐观锁原子落库 SSOT",
         [
-            "• 写入训练周日历 & 饮食计划表",
-            "• 保留快照支持 Time-Travel 回滚",
-            "• 解锁 Keep 风格跟练播放器",
+            "• 校验 plan_version 防并发 409",
+            "• 归档旧计划 · 单生效唯一索引",
+            "• 同步写入 user_profiles 生效",
         ],
         "green", step="8", tag="完成", tint_bg=True, line_gap=18.0,
     )
@@ -704,9 +704,9 @@ def build_02_plan_generation() -> str:
 def build_03_hitl_sequence() -> str:
     svg = SvgCanvas(1400, 875)
     svg.header(
-        eyebrow="03 · INTERACTION & HITL SEQUENCE",
-        title="前后端交互、SSE 流式推送与 HITL 断点续传时序图",
-        subtitle="前后端联调图 · BYOK 请求头透传 · SSE 实时节点进度 · interrupt() 挂起审批与 resume 恢复",
+        eyebrow="03 · INTERACTION & HITL SEQUENCE (v1.3)",
+        title="前后端交互、解耦 SSE 与 HITL 断点续传时序图",
+        subtitle="前后端联调图 · 鉴权/SSRF 白名单 · 后台 Task 解耦 SSE · 断线 /state 恢复与乐观锁落库",
         legend=[
             ("前端 / HITL", "orange"),
             ("网关 / 工具", "blue"),
@@ -837,24 +837,24 @@ def build_03_hitl_sequence() -> str:
             )
 
     # 阶段 1
-    msg(240, 0, 1, 1, "POST /plans/generate (BYOK Header)", "orange")
-    msg(262, 1, 1, 2, "内存解析 BYOK 密钥（不落盘，缺失回退 Mock）", "blue")
-    msg(314, 1, 2, 3, "启动编排图 (thread_id + get_llm)", "blue")
-    msg(350, 2, 3, 4, "0-Token 算 TDEE + 硬滤 + 循证 RAG", "blue")
-    msg(384, 3, 2, 5, "返回合法 exercise_id / evidence_id", "blue", dashed=True)
-    msg(418, 2, 0, 6, "SSE 实时推送：「双专家并行生成训练与饮食方案...」", "orange", dashed=True)
-    msg(452, 2, 3, 7, "并行调用体能教练 & 营养师 Agent", "purple")
-    msg(480, 2, 2, 8, "主教练硬校验 + 冲突仲裁（失败打回重写 ≤ 3 次）", "red")
+    msg(240, 0, 1, 1, "POST /api/v1/plans/generate (Bearer / Sandbox + BYOK)", "orange")
+    msg(262, 1, 1, 2, "鉴权防 IDOR · BYOK 三元与 SSRF 白名单校验（缺 Key 抛 2001）", "blue")
+    msg(314, 1, 2, 3, "后台 Task 启动图 (解耦 SSE 断流不中止 · 写 thread_runs)", "blue")
+    msg(350, 2, 3, 4, "0-Token 医疗熔断 + 钳位 TDEE + 三库硬滤", "blue")
+    msg(384, 3, 2, 5, "返回 exercise_id / food_id / evidence_id 白名单", "blue", dashed=True)
+    msg(418, 2, 0, 6, "SSE 推送标准事件信封（node_end / validation_retry...）", "orange", dashed=True)
+    msg(452, 2, 3, 7, "Send() 并行调用双专家（PHI 脱敏 · 仅出 Draft DTO）", "purple")
+    msg(480, 2, 2, 8, "主教练代码精算校验 + Send() 定向单边重跑 (≤3次)", "red")
 
     # 阶段 2
-    msg(590, 2, 4, 9, "按 ID 回填双帧图 / DOI · 存 Checkpointer 快照", "slate")
-    msg(634, 2, 0, 10, "触发 interrupt() 挂起 · SSE 推送交互审批卡片", "orange", dashed=True)
+    msg(590, 2, 4, 9, "三锚定回填 · 写 PG Checkpointer 白名单快照", "slate")
+    msg(634, 2, 0, 10, "interrupt() 挂起推卡（切后台断流调 GET /state 恢复）", "orange", dashed=True)
 
     # 阶段 3
-    msg(724, 0, 1, 11, "POST /plans/{id}/approve (微调确认)", "orange")
-    msg(756, 1, 2, 12, "Command(resume) 断点唤醒", "purple")
-    msg(788, 2, 4, 13, "读取快照 · 正式写入训练日历 & 饮食计划表", "green")
-    msg(816, 2, 0, 14, "返回生效计划 · 解锁日历工作台与跟练播放器", "green", dashed=True)
+    msg(724, 0, 1, 11, "POST /agent/threads/{id}/approve (expected_version)", "orange")
+    msg(756, 1, 2, 12, "防 IDOR & 乐观锁校验 → Command(resume) 唤醒", "purple")
+    msg(788, 2, 4, 13, "原子事务：归档旧计划 + 写 active_plans & user_profiles", "green")
+    msg(816, 2, 0, 14, "返回 plan_id & version · 前端读 /plans/active 生效", "green", dashed=True)
 
     return svg.render()
 
@@ -865,9 +865,9 @@ def build_03_hitl_sequence() -> str:
 def build_04_vision_diet() -> str:
     svg = SvgCanvas(1400, 560)
     svg.header(
-        eyebrow="04 · PHASE 2 MULTIMODAL PIPELINE",
+        eyebrow="04 · PHASE 2 MULTIMODAL PIPELINE (v1.3)",
         title="多模态记餐与当日热量预算动态纠偏 (VisionDietPipeline)",
-        subtitle="Phase 2 核心施工图 · 拍照 VLM + 本地查表 vs 新手 1 秒快记 → HITL 滑块落库 → 超标动态救场",
+        subtitle="Phase 2 施工图 · 图片安全校验 + VLM 锚定查表 vs 1 秒粗略快记 → 幂等时区扣减 → 超标兜底",
         legend=[
             ("输入 / HITL", "orange"),
             ("确定性查表", "blue"),
@@ -882,7 +882,7 @@ def build_04_vision_diet() -> str:
     svg.card(
         52, 158, 162, 128,
         "拍照上传",
-        ["餐盘家常菜照片", "或包装营养成分表", "MealPhotoUploaded"],
+        ["餐盘菜 / 包装营养表", "≤5MB + 真实魔数校验", "MealPhotoUploaded"],
         "orange", step="1A", line_gap=20.0,
     )
     svg.card(
@@ -894,7 +894,7 @@ def build_04_vision_diet() -> str:
     svg.card(
         448, 158, 180, 128,
         "本地库查表",
-        ["中餐 / USDA 营养库", "精算蛋白 / 碳 / 脂", "自动 kJ → kcal"],
+        ["锚定 foods.json 精算", "标记 precision='fine'", "自动 kJ → kcal"],
         "blue", step="3A", tag="0 Token", line_gap=20.0,
     )
     svg.arrow([(214, 222), (238, 222)], "purple")
@@ -910,7 +910,7 @@ def build_04_vision_diet() -> str:
     svg.card(
         356, 372, 272, 136,
         "标准份区间估算",
-        ["匹配常见中餐标准份热量", "标记 estimated_rough 置信度", "降低门槛，保障长期留存"],
+        ["匹配常见中餐标准份热量", "标记 precision='rough' 隔离噪声", "降低门槛且不污染周级 TDEE"],
         "blue", step="2B", tag="0 Token", line_gap=20.5,
     )
     svg.arrow([(318, 440), (356, 440)], "blue")
@@ -920,19 +920,19 @@ def build_04_vision_diet() -> str:
     svg.card(
         698, 166, 264, 126,
         "HITL 滑块微调确认",
-        ["前端拖拽修正份量误差", "确认触发 MealConfirmed", "正式写入 DietLogs 流水"],
+        ["前端拖拽修正份量误差", "client_request_id 幂等防重", "写入 diet_logs 业务表"],
         "orange", step="4", tag="HITL", line_gap=20.0,
     )
     svg.card(
         698, 356, 264, 126,
-        "实时扣减当日预算",
-        ["刷新剩余热量缺口 (kcal)", "更新蛋白质达标进度条", "判定是否触发超标阈值"],
+        "按本地时区扣减预算",
+        ["按 timezone 归属 local_date", "刷新剩余热量与蛋白进度条", "判定是否超标且有剩余餐次"],
         "blue", step="5", tag="0 Token", line_gap=20.0,
     )
 
     svg.arrow([(628, 222), (698, 222)], "blue")
     svg.arrow([(628, 440), (662, 440), (662, 248), (698, 248)], "orange")
-    svg.arrow([(830, 292), (830, 356)], "orange", label="确认落库", label_xy=(830, 324))
+    svg.arrow([(830, 292), (830, 356)], "orange", label="幂等落库", label_xy=(830, 324))
 
     # 右列：分流出口
     svg.band(1018, 116, 346, 410, "预算判定与动态救场", "slate", badge="分流")
@@ -945,13 +945,13 @@ def build_04_vision_diet() -> str:
     svg.card(
         1036, 306, 310, 102,
         "营养师 Agent 动态纠偏",
-        ["发射 CalorieBudgetExceeded", "重排当晚剩余餐次（高蛋白低脂）"],
+        ["有剩余餐：重排当晚高蛋白低脂餐", "无剩余餐：温和建议，禁极端断食"],
         "purple", step="6", tag="救场", line_gap=20.0,
     )
     svg.card(
         1036, 434, 310, 74,
-        "推送「轻负担补救食谱」",
-        ["确认后同步更新今日饮食日历"],
+        "推送补救方案 / 防 ED 兜底",
+        ["确认后更新今日饮食日历（0 过敏原）"],
         "orange", step="7", tag="HITL", line_gap=18.0,
     )
 
@@ -968,15 +968,15 @@ def build_04_vision_diet() -> str:
 def build_05_adaptive_loops() -> str:
     svg = SvgCanvas(1400, 800)
     svg.header(
-        eyebrow="05 · PHASE 3 ADAPTIVE LOOPS",
+        eyebrow="05 · PHASE 3 ADAPTIVE LOOPS (v1.3)",
         title="日级自适应微循环 & 周级周期演进宏循环",
-        subtitle="Phase 3 阈值速查图 · 左侧按日动态响应恢复度，右侧按周执行双渐进与防稀疏 TDEE 校准",
+        subtitle="Phase 3 阈值速查图 · 左侧跨链路安全预检与冷启动降级，右侧防稀疏门控与 EMA 限幅校准",
         legend=[
             ("信号 / HITL", "orange"),
             ("确定性算分", "blue"),
             ("绿灯 0 LLM", "green"),
             ("黄灯降载", "amber"),
-            ("红灯替代", "red"),
+            ("红灯置换", "red"),
             ("LLM 周期", "purple"),
         ],
     )
@@ -986,16 +986,16 @@ def build_05_adaptive_loops() -> str:
 
     svg.card(
         54, 156, 612, 60,
-        "信号接入  (Webhook / Mock 滑块 / 晨间打卡)",
-        ["来源：iOS 快捷指令定时推送 · 生理模拟器 · 晨间快捷状态点选"],
+        "信号接入 & 公共 SafetyTriage 预检",
+        ["独立 Webhook Token / 模拟面板 / 晨间打卡 · NLP 高危症状立即熔断就医"],
         "orange", step="1", tag="入口",
     )
     svg.card(
         54, 238, 612, 108,
-        "三档信号降级与 Readiness 评分",
+        "三档信号降级与 Readiness 评分（含 14 天基线冷启动）",
         [
-            "• Level A (穿戴)：14天 HRV/RHR (50%) + 睡眠 (25%) + DOMS (25%)",
-            "• Level B (无设备)：前日 RPE (30%) + 主观睡眠 (35%) + NLP/点选 (35%)",
+            "• Level A (穿戴 ≥7天)：14天基线(50%) + 睡眠(25%) + DOMS(25%)",
+            "• Level B (无设备/冷启动 <7天)：前日RPE(30%) + 睡眠 + NLP/点选",
             "• Level C (零输入)：静默绿灯（仅连续 3 天漏打卡发一次轻关怀）",
         ],
         "blue", step="2", tag="0 Token", line_gap=18.0,
@@ -1018,8 +1018,8 @@ def build_05_adaptive_loops() -> str:
     )
     svg.card(
         54 + (card_w + 15) * 2, gy, card_w, 116,
-        "红灯替代",
-        ["• 20min Zone 2 恢复", "• 动态拉伸替代主课", "• 原训练顺延次日"],
+        "红灯置换",
+        ["• 20min Zone 2 + 拉伸", "• 与本周休息日对调", "• 无休息日记 skipped"],
         "red", tag="<50 / 高酸痛", tint_bg=True, line_gap=19.0,
     )
 
@@ -1045,8 +1045,8 @@ def build_05_adaptive_loops() -> str:
 
     svg.card(
         734, 156, 612, 60,
-        "每周定时汇总  (WeeklyCronTriggered)",
-        ["聚合过去 7~14 天训练完赛日志 · 滚动平均体重 · 饮食记录完整率"],
+        "每周定时汇总  (PG FOR UPDATE SKIP LOCKED)",
+        ["按用户本地时区周日夜间扫描 next_weekly_eval_at · 聚合 7~21 天日志"],
         "blue", step="1", tag="Cron",
     )
 
@@ -1059,7 +1059,7 @@ def build_05_adaptive_loops() -> str:
             "▲ 达标且平均 RPE ≤ 8",
             "   → 自动渐进加重 +2.5%~5%",
             "▼ 连败 2 周或 RPE ≥ 9.5",
-            "   → 自动插入 Deload 减载周",
+            "   → 插入 Deload (豁免 skipped)",
             "• 独立执行，不受饮食稀疏影响",
         ],
         "blue", step="2A", tag="0 Token", line_gap=26.0,
@@ -1068,21 +1068,21 @@ def build_05_adaptive_loops() -> str:
     svg.card(
         1040, 244, 306, 72,
         "数据充分性门控",
-        ["周有效体重 ≥ 3 天  且  饮食率 ≥ 70%"],
+        ["运行≥14天 · 体重≥3天 · 精细饮食≥70%"],
         "blue", step="2B", tag="防噪音", tint_bg=True,
     )
     svg.card(
         1040, 344, 248, 58,
-        "稀疏保护：锁热量",
+        "稀疏/冷启动保护",
         ["禁改热量目标，仅温和调负荷"],
-        "slate", tag="稀疏", dashed=True,
+        "slate", tag="保护", dashed=True,
     )
     svg.card(
         1040, 418, 306, 98,
         "自适应 TDEE & 周期策略",
         [
-            "• 7 天均重斜率反推真实 TDEE",
-            "• 平台期 ≥14 天 → 微调热量/步数",
+            "• 14~21 天 EMA 体重斜率反推",
+            "• 单周限幅 ±100~150 kcal 防震荡",
             "• 减脂 >8 周高疲劳 → Diet Break",
         ],
         "purple", tag="充分", line_gap=17.5,
@@ -1090,10 +1090,10 @@ def build_05_adaptive_loops() -> str:
 
     svg.card(
         734, 548, 612, 82,
-        "生成下周演进计划 · HITL 确认生效",
+        "生成下周演进计划 · HITL 乐观锁确认生效",
         [
             "• 整合负荷升级 + 热量校准建议，展示循证依据卡片",
-            "• 用户确认后更新下一周日历计划",
+            "• 用户确认后按 plan_version 乐观锁更新 active_plans",
         ],
         "orange", step="3", tag="HITL", line_gap=18.0,
     )

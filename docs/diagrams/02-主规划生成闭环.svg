@@ -14,19 +14,19 @@
   <rect width="1400" height="680" fill="#F8FAFC" rx="16" /><rect width="1400" height="680" fill="url(#dot-grid)" rx="16" /><rect x="0.75" y="0.75" width="1398.5" height="678.5" fill="none" stroke="#E2E8F0" stroke-width="1.5" rx="16" />
   <rect x="1" y="1" width="1398" height="94" fill="#FFFFFF" rx="15" opacity="0.98" />
   <line x1="0" y1="95" x2="1400" y2="95" stroke="#E2E8F0" stroke-width="1.2" />
-  <rect x="36" y="14" width="179" height="20" rx="10" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
-  <text x="125.7" y="27.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1D4ED8" letter-spacing="0.4">02 · PHASE 1 CORE WORKFLOW</text>
+  <rect x="36" y="14" width="211" height="20" rx="10" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
+  <text x="141.6" y="27.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1D4ED8" letter-spacing="0.4">02 · PHASE 1 CORE WORKFLOW (v1.3)</text>
   <text x="36" y="57" font-size="21" font-weight="800" fill="#0F172A">主规划生成闭环 (PlanGenerationGraph)</text>
-  <text x="36" y="79" font-size="12" font-weight="500" fill="#64748B">Phase 1 核心施工图 · Tier 1 准入 → 0-Token 硬滤 → 并行双专家 → 主教练冲突仲裁 → 双锚定 HITL</text>
-  <rect x="915.5" y="13" width="448.5" height="28" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
-  <circle cx="934.5" cy="27" r="4.8" fill="#FFF7ED" stroke="#EA580C" stroke-width="2" />
-  <text x="944.5" y="31" font-size="11.5" font-weight="600" fill="#334155">交互 / HITL</text>
-  <circle cx="1031.9" cy="27" r="4.8" fill="#EFF6FF" stroke="#2563EB" stroke-width="2" />
-  <text x="1041.9" y="31" font-size="11.5" font-weight="600" fill="#334155">确定性代码</text>
-  <circle cx="1121.7" cy="27" r="4.8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2" />
-  <text x="1131.7" y="31" font-size="11.5" font-weight="600" fill="#334155">专家 Agent</text>
-  <circle cx="1213.3" cy="27" r="4.8" fill="#FEF2F2" stroke="#DC2626" stroke-width="2" />
-  <text x="1223.3" y="31" font-size="11.5" font-weight="600" fill="#334155">冲突打回</text>
+  <text x="36" y="79" font-size="12" font-weight="500" fill="#64748B">Phase 1 施工图 · 原文熔断 → 三库硬滤 → Send() 并行专家 → 定向单边仲裁 → 三锚定 HITL</text>
+  <rect x="902.4" y="13" width="461.6" height="28" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+  <circle cx="921.4" cy="27" r="4.8" fill="#FFF7ED" stroke="#EA580C" stroke-width="2" />
+  <text x="931.4" y="31" font-size="11.5" font-weight="600" fill="#334155">交互 / HITL</text>
+  <circle cx="1018.8" cy="27" r="4.8" fill="#EFF6FF" stroke="#2563EB" stroke-width="2" />
+  <text x="1028.8" y="31" font-size="11.5" font-weight="600" fill="#334155">确定性代码</text>
+  <circle cx="1108.6" cy="27" r="4.8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2" />
+  <text x="1118.6" y="31" font-size="11.5" font-weight="600" fill="#334155">专家 Agent</text>
+  <circle cx="1200.2" cy="27" r="4.8" fill="#FEF2F2" stroke="#DC2626" stroke-width="2" />
+  <text x="1210.2" y="31" font-size="11.5" font-weight="600" fill="#334155">熔断 / 打回</text>
   <circle cx="1291.2" cy="27" r="4.8" fill="#ECFDF5" stroke="#059669" stroke-width="2" />
   <text x="1301.2" y="31" font-size="11.5" font-weight="600" fill="#334155">落库生效</text>
   <rect x="32" y="116" width="296" height="532" rx="12" fill="#F5F9FF" stroke="#93C5FD" stroke-width="1.5" />
@@ -45,25 +45,26 @@
   <rect x="1052" y="126" width="29" height="20" rx="6" fill="#059669" />
   <text x="1066.4" y="139.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">S4</text>
   <text x="1090.81" y="140" font-size="13.5" font-weight="700" fill="#065F46">阶段 4 · 回填与 HITL</text>
-  <rect x="48" y="160" width="264" height="76" rx="10" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.5" filter="url(#card-shadow)" />
-  <rect x="49" y="168" width="4" height="60" rx="2" fill="#EA580C" />
-  <circle cx="73" cy="180.5" r="10" fill="#FFEDD5" />
-  <text x="73" y="184" text-anchor="middle" font-size="10.5" font-weight="800" fill="#EA580C">1</text>
-  <text x="90" y="185" font-size="13.5" font-weight="700" fill="#0F172A">建档 / 开启新周期</text>
-  <rect x="267.2" y="171" width="34.8" height="19" rx="9.5" fill="#FFEDD5" />
-  <text x="284.6" y="183.8" text-anchor="middle" font-size="10" font-weight="700" fill="#9A3412">入口</text>
-  <text x="64" y="203" font-size="11.5" font-weight="500" fill="#475569">OnboardingSubmitted</text>
-  <text x="64" y="220.0" font-size="11.5" font-weight="500" fill="#475569">接收对话或表单画像</text>
-  <rect x="48" y="264" width="264" height="96" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.5" filter="url(#card-shadow)" />
-  <rect x="49" y="272" width="4" height="80" rx="2" fill="#7C3AED" />
-  <circle cx="73" cy="284.5" r="10" fill="#EDE9FE" />
-  <text x="73" y="288" text-anchor="middle" font-size="10.5" font-weight="800" fill="#7C3AED">2</text>
-  <text x="90" y="289" font-size="13.5" font-weight="700" fill="#0F172A">IntakeNode · 画像提取</text>
-  <rect x="268.2" y="275" width="33.8" height="19" rx="9.5" fill="#EDE9FE" />
-  <text x="285.1" y="287.8" text-anchor="middle" font-size="10" font-weight="700" fill="#5B21B6">LLM</text>
-  <text x="64" y="307" font-size="11.5" font-weight="500" fill="#475569">结构化写入 UserProfile</text>
-  <text x="64" y="324.5" font-size="11.5" font-weight="500" fill="#475569">强检 Tier 1 · 顺带捕获 Tier 2</text>
-  <text x="64" y="342.0" font-size="11.5" font-weight="500" fill="#475569">缺项则暂停追问补齐</text>
+  <rect x="48" y="158" width="264" height="96" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.5" filter="url(#card-shadow)" />
+  <rect x="49" y="166" width="4" height="80" rx="2" fill="#7C3AED" />
+  <circle cx="73" cy="178.5" r="10" fill="#EDE9FE" />
+  <text x="73" y="182" text-anchor="middle" font-size="10.5" font-weight="800" fill="#7C3AED">1</text>
+  <text x="90" y="183" font-size="13.5" font-weight="700" fill="#0F172A">IntakeNode · Patch 建档</text>
+  <rect x="268.2" y="169" width="33.8" height="19" rx="9.5" fill="#EDE9FE" />
+  <text x="285.1" y="181.8" text-anchor="middle" font-size="10" font-weight="700" fill="#5B21B6">LLM</text>
+  <text x="64" y="201" font-size="11.5" font-weight="500" fill="#475569">原文高危词 0-Token 预检</text>
+  <text x="64" y="218.5" font-size="11.5" font-weight="500" fill="#475569">Patch 合并 · 保留前轮字段</text>
+  <text x="64" y="236.0" font-size="11.5" font-weight="500" fill="#475569">强检 Tier 1 含 PAR-Q 确认</text>
+  <rect x="48" y="282" width="264" height="92" rx="10" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.5" filter="url(#card-shadow)" />
+  <rect x="49" y="290" width="4" height="76" rx="2" fill="#DC2626" />
+  <circle cx="73" cy="302.5" r="10" fill="#FEE2E2" />
+  <text x="73" y="306" text-anchor="middle" font-size="10.5" font-weight="800" fill="#DC2626">2</text>
+  <text x="90" y="307" font-size="13.5" font-weight="700" fill="#0F172A">SafetyTriageGate · 熔断</text>
+  <rect x="249.6" y="293" width="52.4" height="19" rx="9.5" fill="#FEE2E2" />
+  <text x="275.8" y="305.8" text-anchor="middle" font-size="10" font-weight="700" fill="#991B1B">0 Token</text>
+  <text x="64" y="325" font-size="11.5" font-weight="500" fill="#475569">PAR-Q+ 红线 / BMI &lt; 15 拦截</text>
+  <text x="64" y="342.0" font-size="11.5" font-weight="500" fill="#475569">命中立即短路 → END 就医</text>
+  <text x="64" y="359.0" font-size="11.5" font-weight="500" fill="#475569">防 Prompt 注入绕过约束</text>
   <rect x="48" y="404" width="264" height="152" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="49" y="412" width="4" height="136" rx="2" fill="#2563EB" />
   <circle cx="73" cy="424.5" r="10" fill="#DBEAFE" />
@@ -71,17 +72,17 @@
   <text x="90" y="429" font-size="13.5" font-weight="700" fill="#0F172A">StrategyAndToolsNode</text>
   <rect x="249.6" y="415" width="52.4" height="19" rx="9.5" fill="#DBEAFE" />
   <text x="275.8" y="427.8" text-anchor="middle" font-size="10" font-weight="700" fill="#1E40AF">0 Token</text>
-  <text x="64" y="447" font-size="11.5" font-weight="500" fill="#475569">• GoalPolicy 6 大目标红线</text>
-  <text x="64" y="465.0" font-size="11.5" font-weight="500" fill="#475569">• BMR/TDEE 三级降级算力</text>
-  <text x="64" y="483.0" font-size="11.5" font-weight="500" fill="#475569">• 动作库 SQL 硬滤 (0 违规)</text>
-  <text x="64" y="501.0" font-size="11.5" font-weight="500" fill="#475569">• 权威 Meta 循证 RAG 检索</text>
-  <text x="64" y="519.0" font-size="11.5" font-weight="500" fill="#475569">• 输出合法 ID 白名单</text>
-  <rect x="80.6" y="591.5" width="198.8" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.2" filter="url(#pill-shadow)" />
-  <text x="180.0" y="605.8" text-anchor="middle" font-size="11" font-weight="600" fill="#9A3412">未满 Tier 1 阻塞追问 · 满足即放行</text>
-  <path d="M 180.0 236.0 L 180.0 264.0" fill="none" stroke="#EA580C" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-orange)" />
-  <path d="M 180.0 360.0 L 180.0 404.0" fill="none" stroke="#059669" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)" />
-  <rect x="141.4" y="371.5" width="77.2" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2" filter="url(#pill-shadow)" />
-  <text x="180.0" y="385.8" text-anchor="middle" font-size="11" font-weight="600" fill="#065F46">Tier 1 完整</text>
+  <text x="64" y="447" font-size="11.5" font-weight="500" fill="#475569">• GoalPolicy + BMR 源头钳位</text>
+  <text x="64" y="465.0" font-size="11.5" font-weight="500" fill="#475569">• 动作库硬滤 (空池转诊终态)</text>
+  <text x="64" y="483.0" font-size="11.5" font-weight="500" fill="#475569">• 食物过敏原硬滤 (0% 泄露)</text>
+  <text x="64" y="501.0" font-size="11.5" font-weight="500" fill="#475569">• 0-Embedding 内存循证检索</text>
+  <text x="64" y="519.0" font-size="11.5" font-weight="500" fill="#475569">• 输出三锚定合法 ID 白名单</text>
+  <rect x="93.6" y="591.5" width="172.9" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.2" filter="url(#pill-shadow)" />
+  <text x="180.0" y="605.8" text-anchor="middle" font-size="11" font-weight="600" fill="#991B1B">高危短路 END · 缺项暂停追问</text>
+  <path d="M 180.0 254.0 L 180.0 282.0" fill="none" stroke="#EA580C" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-orange)" />
+  <path d="M 180.0 374.0 L 180.0 404.0" fill="none" stroke="#059669" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)" />
+  <rect x="148.1" y="378.5" width="63.8" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2" filter="url(#pill-shadow)" />
+  <text x="180.0" y="392.8" text-anchor="middle" font-size="11" font-weight="600" fill="#065F46">安全放行</text>
   <rect x="372" y="226" width="264" height="134" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="373" y="234" width="4" height="118" rx="2" fill="#7C3AED" />
   <circle cx="397" cy="246.5" r="10" fill="#EDE9FE" />
@@ -89,10 +90,10 @@
   <text x="414" y="251" font-size="13.5" font-weight="700" fill="#0F172A">体能教练 Agent</text>
   <rect x="591.2" y="237" width="34.8" height="19" rx="9.5" fill="#EDE9FE" />
   <text x="608.6" y="249.8" text-anchor="middle" font-size="10" font-weight="700" fill="#5B21B6">并行</text>
-  <text x="388" y="269" font-size="11.5" font-weight="500" fill="#475569">WorkoutPlannerAgent</text>
+  <text x="388" y="269" font-size="11.5" font-weight="500" fill="#475569">WorkoutPlanner (Draft DTO)</text>
   <text x="388" y="287.0" font-size="11.5" font-weight="500" fill="#475569">• 只从白名单选 exercise_id</text>
   <text x="388" y="305.0" font-size="11.5" font-weight="500" fill="#475569">• 输出组数 / 次数 / 休间</text>
-  <text x="388" y="323.0" font-size="11.5" font-weight="500" fill="#475569">• 严守器材与关节禁忌</text>
+  <text x="388" y="323.0" font-size="11.5" font-weight="500" fill="#475569">• PHI 脱敏 · 严守关节禁忌</text>
   <rect x="372" y="396" width="264" height="134" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="373" y="404" width="4" height="118" rx="2" fill="#7C3AED" />
   <circle cx="397" cy="416.5" r="10" fill="#EDE9FE" />
@@ -100,24 +101,24 @@
   <text x="414" y="421" font-size="13.5" font-weight="700" fill="#0F172A">运动营养师 Agent</text>
   <rect x="591.2" y="407" width="34.8" height="19" rx="9.5" fill="#EDE9FE" />
   <text x="608.6" y="419.8" text-anchor="middle" font-size="10" font-weight="700" fill="#5B21B6">并行</text>
-  <text x="388" y="439" font-size="11.5" font-weight="500" fill="#475569">DietitianAgent</text>
-  <text x="388" y="457.0" font-size="11.5" font-weight="500" fill="#475569">• 贴合热量与蛋白下限配餐</text>
-  <text x="388" y="475.0" font-size="11.5" font-weight="500" fill="#475569">• 适配忌口与做饭条件</text>
+  <text x="388" y="439" font-size="11.5" font-weight="500" fill="#475569">DietitianAgent (Draft DTO)</text>
+  <text x="388" y="457.0" font-size="11.5" font-weight="500" fill="#475569">• 只选 food_id + 克重 (禁口算)</text>
+  <text x="388" y="475.0" font-size="11.5" font-weight="500" fill="#475569">• 0% 过敏原 · 适配烹饪条件</text>
   <text x="388" y="493.0" font-size="11.5" font-weight="500" fill="#475569">• 仅引用检索 evidence_id</text>
-  <rect x="410.6" y="587.5" width="186.7" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2" filter="url(#pill-shadow)" />
-  <text x="504.0" y="601.8" text-anchor="middle" font-size="11" font-weight="600" fill="#5B21B6">Fan-out / Fan-in 并行 · 降延迟</text>
+  <rect x="404.8" y="587.5" width="198.4" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2" filter="url(#pill-shadow)" />
+  <text x="504.0" y="601.8" text-anchor="middle" font-size="11" font-weight="600" fill="#5B21B6">Send() 动态并行 · 仅写各自 Draft</text>
   <path d="M 312.0 474.0 L 330.0 474.0 Q 340.0 474.0 340.0 464.0 L 340.0 303.0 Q 340.0 293.0 350.0 293.0 L 372.0 293.0" fill="none" stroke="#2563EB" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)" />
   <path d="M 340.0 463.0 L 372.0 463.0" fill="none" stroke="#2563EB" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)" />
   <rect x="696" y="226" width="272" height="134" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="697" y="234" width="4" height="118" rx="2" fill="#2563EB" />
   <circle cx="721" cy="246.5" r="10" fill="#DBEAFE" />
   <text x="721" y="250" text-anchor="middle" font-size="10.5" font-weight="800" fill="#2563EB">5A</text>
-  <text x="738" y="251" font-size="13.5" font-weight="700" fill="#0F172A">代码硬规则校验</text>
+  <text x="738" y="251" font-size="13.5" font-weight="700" fill="#0F172A">代码精算与硬规则校验</text>
   <rect x="905.6" y="237" width="52.4" height="19" rx="9.5" fill="#DBEAFE" />
   <text x="931.8" y="249.8" text-anchor="middle" font-size="10" font-weight="700" fill="#1E40AF">0 Token</text>
-  <text x="712" y="269" font-size="11.5" font-weight="500" fill="#475569">HeadCoachValidator · 第 1 关</text>
-  <text x="712" y="287.0" font-size="11.5" font-weight="500" fill="#475569">• O(1) 校验动作与引文 ID</text>
-  <text x="712" y="305.0" font-size="11.5" font-weight="500" fill="#475569">• 热量误差 ≤ ±5% · 蛋白达标</text>
+  <text x="712" y="269" font-size="11.5" font-weight="500" fill="#475569">HeadCoachValidator (defer=True)</text>
+  <text x="712" y="287.0" font-size="11.5" font-weight="500" fill="#475569">• food_id 精算热量 ±5% · BMR</text>
+  <text x="712" y="305.0" font-size="11.5" font-weight="500" fill="#475569">• O(1) 三锚定 ID + 过敏原校验</text>
   <text x="712" y="323.0" font-size="11.5" font-weight="500" fill="#475569">• 力量休间 ≥ 180s 等红线</text>
   <rect x="696" y="396" width="272" height="108" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="697" y="404" width="4" height="92" rx="2" fill="#DC2626" />
@@ -128,20 +129,20 @@
   <text x="940.6" y="419.8" text-anchor="middle" font-size="10" font-weight="700" fill="#991B1B">仲裁</text>
   <text x="712" y="439" font-size="11.5" font-weight="500" fill="#475569">HeadCoachValidator · 第 2 关</text>
   <text x="712" y="457.0" font-size="11.5" font-weight="500" fill="#475569">• 拦截「高缺口 + 高容量」过载</text>
-  <text x="712" y="475.0" font-size="11.5" font-weight="500" fill="#475569">• 写入 validation_errors</text>
+  <text x="712" y="475.0" font-size="11.5" font-weight="500" fill="#475569">• 输出 ValidationIssue(target)</text>
   <rect x="696" y="548" width="272" height="78" rx="10" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.5" stroke-dasharray="5 4" filter="url(#card-shadow)" />
   <rect x="697" y="556" width="4" height="62" rx="2" fill="#DC2626" />
-  <text x="712" y="573" font-size="13.5" font-weight="700" fill="#0F172A">保守安全模板兜底</text>
+  <text x="712" y="573" font-size="13.5" font-weight="700" fill="#0F172A">SafeFallbackNode 安全兜底</text>
   <rect x="923.2" y="559" width="34.8" height="19" rx="9.5" fill="#FEE2E2" />
   <text x="940.6" y="571.8" text-anchor="middle" font-size="10" font-weight="700" fill="#991B1B">兜底</text>
-  <text x="712" y="591" font-size="11.5" font-weight="500" fill="#475569">达到重试上限 (retries = 3)</text>
-  <text x="712" y="608.0" font-size="11.5" font-weight="500" fill="#475569">回退安全基线并告警，防死循环</text>
+  <text x="712" y="591" font-size="11.5" font-weight="500" fill="#475569">retries = 3 触发 · 纯代码组装</text>
+  <text x="712" y="608.0" font-size="11.5" font-weight="500" fill="#475569">过敏原安全 + 误差 &lt;0.1% 模板</text>
   <path d="M 636.0 293.0 L 696.0 293.0" fill="none" stroke="#7C3AED" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-purple)" />
   <path d="M 636.0 463.0 L 654.0 463.0 Q 664.0 463.0 664.0 453.0 L 664.0 336.0 Q 664.0 326.0 674.0 326.0 L 696.0 326.0" fill="none" stroke="#7C3AED" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-purple)" />
   <path d="M 832.0 360.0 L 832.0 396.0" fill="none" stroke="#DC2626" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-red)" />
   <path d="M 832.0 226.0 L 832.0 184.0 Q 832.0 174.0 822.0 174.0 L 514.0 174.0 Q 504.0 174.0 504.0 184.0 L 504.0 226.0" fill="none" stroke="#DC2626" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4" marker-end="url(#arrow-red)" />
-  <rect x="546.1" y="163.5" width="243.7" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.2" filter="url(#pill-shadow)" />
-  <text x="668.0" y="177.8" text-anchor="middle" font-size="11" font-weight="600" fill="#991B1B">失败 (retries &lt; 3) → 携带 errors 打回重写</text>
+  <rect x="549.7" y="163.5" width="236.7" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.2" filter="url(#pill-shadow)" />
+  <text x="668.0" y="177.8" text-anchor="middle" font-size="11" font-weight="600" fill="#991B1B">失败 (retries &lt; 3) → Send() 定向单边重跑</text>
   <path d="M 832.0 504.0 L 832.0 548.0" fill="none" stroke="#DC2626" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4" marker-end="url(#arrow-red)" />
   <rect x="792.1" y="515.5" width="79.8" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.2" filter="url(#pill-shadow)" />
   <text x="832.0" y="529.8" text-anchor="middle" font-size="11" font-weight="600" fill="#991B1B">retries ≥ 3</text>
@@ -149,12 +150,12 @@
   <rect x="1055" y="176" width="4" height="92" rx="2" fill="#2563EB" />
   <circle cx="1079" cy="188.5" r="10" fill="#DBEAFE" />
   <text x="1079" y="192" text-anchor="middle" font-size="10.5" font-weight="800" fill="#2563EB">6</text>
-  <text x="1096" y="193" font-size="13.5" font-weight="700" fill="#0F172A">Hydration 确定性回填</text>
+  <text x="1096" y="193" font-size="13.5" font-weight="700" fill="#0F172A">Hydration 三锚定回填</text>
   <rect x="1289.6" y="179" width="52.4" height="19" rx="9.5" fill="#DBEAFE" />
   <text x="1315.8" y="191.8" text-anchor="middle" font-size="10" font-weight="700" fill="#1E40AF">0 Token</text>
-  <text x="1070" y="211" font-size="11.5" font-weight="500" fill="#475569">• 凭 exercise_id 补双帧图 + 肌群图</text>
-  <text x="1070" y="229.0" font-size="11.5" font-weight="500" fill="#475569">• 凭 evidence_id 补标题与真实 DOI</text>
-  <text x="1070" y="247.0" font-size="11.5" font-weight="500" fill="#475569">• 100% 后端确定性装配，0 幻觉</text>
+  <text x="1070" y="211" font-size="11.5" font-weight="500" fill="#475569">• exercise_id 补双帧图 + 肌群</text>
+  <text x="1070" y="229.0" font-size="11.5" font-weight="500" fill="#475569">• food_id 精算每餐热量与宏量</text>
+  <text x="1070" y="247.0" font-size="11.5" font-weight="500" fill="#475569">• evidence_id 补标题与真实 DOI</text>
   <rect x="1054" y="326" width="298" height="114" rx="10" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="1055" y="334" width="4" height="98" rx="2" fill="#EA580C" />
   <circle cx="1079" cy="346.5" r="10" fill="#FFEDD5" />
@@ -162,19 +163,19 @@
   <text x="1096" y="351" font-size="13.5" font-weight="700" fill="#0F172A">HITL 挂起审批 interrupt()</text>
   <rect x="1296.8" y="337" width="45.2" height="19" rx="9.5" fill="#FFEDD5" />
   <text x="1319.4" y="349.8" text-anchor="middle" font-size="10" font-weight="700" fill="#9A3412">可回退</text>
-  <text x="1070" y="369" font-size="11.5" font-weight="500" fill="#475569">• Checkpointer 保存状态快照</text>
-  <text x="1070" y="387.0" font-size="11.5" font-weight="500" fill="#475569">• SSE 推前端交互卡片供微调</text>
-  <text x="1070" y="405.0" font-size="11.5" font-weight="500" fill="#475569">• 确认后触发 Command(resume)</text>
+  <text x="1070" y="369" font-size="11.5" font-weight="500" fill="#475569">• PG Checkpointer 白名单快照</text>
+  <text x="1070" y="387.0" font-size="11.5" font-weight="500" fill="#475569">• 解耦 SSE 推卡 · 重启可恢复</text>
+  <text x="1070" y="405.0" font-size="11.5" font-weight="500" fill="#475569">• 确认触发 Command(resume)</text>
   <rect x="1054" y="496" width="298" height="110" rx="10" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.5" filter="url(#card-shadow)" />
   <rect x="1055" y="504" width="4" height="94" rx="2" fill="#059669" />
   <circle cx="1079" cy="516.5" r="10" fill="#D1FAE5" />
   <text x="1079" y="520" text-anchor="middle" font-size="10.5" font-weight="800" fill="#059669">8</text>
-  <text x="1096" y="521" font-size="13.5" font-weight="700" fill="#0F172A">正式落库生效</text>
+  <text x="1096" y="521" font-size="13.5" font-weight="700" fill="#0F172A">乐观锁原子落库 SSOT</text>
   <rect x="1307.2" y="507" width="34.8" height="19" rx="9.5" fill="#D1FAE5" />
   <text x="1324.6" y="519.8" text-anchor="middle" font-size="10" font-weight="700" fill="#065F46">完成</text>
-  <text x="1070" y="539" font-size="11.5" font-weight="500" fill="#475569">• 写入训练周日历 &amp; 饮食计划表</text>
-  <text x="1070" y="557.0" font-size="11.5" font-weight="500" fill="#475569">• 保留快照支持 Time-Travel 回滚</text>
-  <text x="1070" y="575.0" font-size="11.5" font-weight="500" fill="#475569">• 解锁 Keep 风格跟练播放器</text>
+  <text x="1070" y="539" font-size="11.5" font-weight="500" fill="#475569">• 校验 plan_version 防并发 409</text>
+  <text x="1070" y="557.0" font-size="11.5" font-weight="500" fill="#475569">• 归档旧计划 · 单生效唯一索引</text>
+  <text x="1070" y="575.0" font-size="11.5" font-weight="500" fill="#475569">• 同步写入 user_profiles 生效</text>
   <path d="M 968.0 450.0 L 994.0 450.0 Q 1004.0 450.0 1004.0 440.0 L 1004.0 220.0 Q 1004.0 210.0 1014.0 210.0 L 1054.0 210.0" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)" />
   <rect x="983.6" y="325.5" width="40.9" height="21.0" rx="10.0" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2" filter="url(#pill-shadow)" />
   <text x="1004.0" y="339.8" text-anchor="middle" font-size="11" font-weight="600" fill="#065F46">通过</text>
