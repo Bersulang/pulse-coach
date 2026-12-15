@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.agent.graphs import build_plan_generation_graph
 from app.common.exceptions import register_exception_handlers
 from app.core.database import configure_windows_event_loop, engine, postgres_checkpointer
-from app.routers import plans_router
+from app.routers import diet_router, plans_router
 
 configure_windows_event_loop()
 
@@ -31,6 +31,7 @@ app.add_middleware(
 )
 register_exception_handlers(app)
 app.include_router(plans_router)
+app.include_router(diet_router)
 
 
 @app.get("/")
