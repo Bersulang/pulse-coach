@@ -658,7 +658,8 @@ async def test_m1_bot_menu_dispatch_whitelist_and_existing_plan_guard() -> None:
         wb_card = await adapter.handle_bot_menu_async(
             open_id=open_id, event_key="menu_open_workbook"
         )
-        assert wb_card is not None and "即将开放" in wb_card.title and "M2" in wb_card.markdown_body
+        assert wb_card is not None and "尚未创建" in wb_card.title
+        assert "完成建档并确认方案后会自动创建" in wb_card.markdown_body
 
         wr_card = await adapter.handle_bot_menu_async(
             open_id=open_id, event_key="menu_weekly_review"

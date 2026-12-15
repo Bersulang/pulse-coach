@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     feishu_enable_ws: bool = False
     cron_secret: SecretStr = SecretStr("")
 
+    # M2a 多维表格「训练本」投影与进程内 Outbox Worker 配置
+    feishu_workbook_enabled: bool = True
+    outbox_poll_interval_seconds: float = 5.0
+    outbox_max_idle_seconds: int = 1800
+    outbox_daily_check_interval_seconds: int = 600
+    outbox_lock_timeout_seconds: int = 300
+    outbox_max_attempts: int = 5
+
     # 指向项目根目录的 .env，与启动目录无关
     model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 

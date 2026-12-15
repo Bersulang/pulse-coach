@@ -5,23 +5,27 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.exceptions import AppException, ErrorCode
 from app.common.security import hash_webhook_token, verify_webhook_token
+from app.core.config import settings
 from app.core.models import (
     ActivePlan,
     BiometricLog,
     CoachMemory,
     DietLog,
     EventIdempotencyLog,
+    FeishuWorkbook,
+    ProjectionMap,
     ThreadRun,
     User,
     UserProfileModel,
     WorkoutLog,
 )
+from app.projections.outbox import enqueue_projection
 from app.schemas.diet import LoggingPrecision, MealFoodEstimate
 from app.schemas.fitness import ConfidenceLevel, MealType, UserProfile
 from app.schemas.telemetry import BiometricInput, MemoryCategory, WorkoutLogStatus
@@ -29,6 +33,15 @@ from app.schemas.telemetry import BiometricInput, MemoryCategory, WorkoutLogStat
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _USER_THREAD_TTL = timedelta(hours=24)
 _SANDBOX_TTL = timedelta(hours=1)
+
+
+def _should_enqueue_workbook(user_id: str) -> bool:
+    """仅对 feishu_ 前缀用户、且飞书长连接与训练本投影开关均开启时写入 Outbox。"""
+    return bool(
+        user_id.startswith("feishu_")
+        and settings.feishu_enable_ws
+        and settings.feishu_workbook_enabled
+    )
 
 
 async def ensure_user(session: AsyncSession, user_id: str, *, is_sandbox: bool) -> None:
@@ -185,6 +198,17 @@ async def activate_approved_plan(
     )
     session.add(plan)
     await session.flush()
+    if _should_enqueue_workbook(user_id):
+        await enqueue_projection(
+            session,
+            job_type="workbook_sync_plan",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "active_plan",
+                "entity_id": plan.id,
+            },
+            dedupe_key=f"workbook_sync_plan:{user_id}",
+        )
     return next_version, plan
 
 
@@ -331,6 +355,17 @@ async def insert_diet_log(
     )
     session.add(log)
     await session.flush()
+    if _should_enqueue_workbook(user_id):
+        await enqueue_projection(
+            session,
+            job_type="workbook_upsert_diet",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "diet_log",
+                "entity_id": log.id,
+            },
+            dedupe_key=f"workbook_upsert_diet:{user_id}:{log.id}",
+        )
     return log
 
 
@@ -468,6 +503,18 @@ async def upsert_biometric_log(
             .execution_options(populate_existing=True)
         )
     ).one()
+    if _should_enqueue_workbook(user_id):
+        date_str = local_date.isoformat()
+        await enqueue_projection(
+            session,
+            job_type="workbook_upsert_body",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "body_day",
+                "entity_id": date_str,
+            },
+            dedupe_key=f"workbook_upsert_body:{user_id}:{date_str}",
+        )
     return row, previous_readiness_score
 
 
@@ -630,6 +677,17 @@ async def update_active_plan_with_optimistic_lock(
             ErrorCode.PLAN_VERSION_CONFLICT,
             f"计划版本冲突：期望版本 {expected_version} 已过期，请刷新后重试",
         )
+    if _should_enqueue_workbook(user_id):
+        await enqueue_projection(
+            session,
+            job_type="workbook_sync_plan",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "active_plan",
+                "entity_id": plan_id,
+            },
+            dedupe_key=f"workbook_sync_plan:{user_id}",
+        )
     return expected_version + 1
 
 
@@ -697,3 +755,141 @@ async def list_active_non_sandbox_users(session: AsyncSession) -> list[User]:
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+# =============================================================================
+# M2a: 飞书多维表格训练本登记与投影映射表仓储接口
+# =============================================================================
+
+
+async def get_feishu_workbook(
+    session: AsyncSession,
+    user_id: str,
+) -> FeishuWorkbook | None:
+    """按用户主键查询已登记的飞书多维表格训练本。"""
+    return await session.get(FeishuWorkbook, user_id)
+
+
+async def upsert_feishu_workbook(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    app_token: str,
+    url: str,
+    table_ids: dict[str, Any],
+    schema_version: int = 1,
+) -> FeishuWorkbook:
+    """幂等登记或更新用户训练本元数据及分步初始化进度。"""
+    now = datetime.now(UTC)
+    stmt = (
+        pg_insert(FeishuWorkbook)
+        .values(
+            user_id=user_id,
+            app_token=app_token,
+            url=url,
+            table_ids=table_ids,
+            schema_version=schema_version,
+            updated_at=now,
+        )
+        .on_conflict_do_update(
+            index_elements=[FeishuWorkbook.user_id],
+            set_={
+                "app_token": app_token,
+                "url": url,
+                "table_ids": table_ids,
+                "schema_version": schema_version,
+                "updated_at": now,
+            },
+        )
+        .returning(FeishuWorkbook)
+    )
+    return (
+        await session.scalars(
+            select(FeishuWorkbook).from_statement(stmt).execution_options(populate_existing=True)
+        )
+    ).one()
+
+
+async def get_projection_map(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    entity_type: str,
+    entity_id: str,
+    target: str,
+) -> ProjectionMap | None:
+    """查询单个 PG 实体在指定外部投影目标上的映射记录。"""
+    stmt = select(ProjectionMap).where(
+        ProjectionMap.user_id == user_id,
+        ProjectionMap.entity_type == entity_type,
+        ProjectionMap.entity_id == entity_id,
+        ProjectionMap.target == target,
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def list_projection_maps(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    target: str,
+    entity_type: str | None = None,
+) -> list[ProjectionMap]:
+    """列出用户在某个投影目标下的全部映射记录。"""
+    stmt = select(ProjectionMap).where(
+        ProjectionMap.user_id == user_id,
+        ProjectionMap.target == target,
+    )
+    if entity_type is not None:
+        stmt = stmt.where(ProjectionMap.entity_type == entity_type)
+    stmt = stmt.order_by(ProjectionMap.entity_id.asc())
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def upsert_projection_map(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    entity_type: str,
+    entity_id: str,
+    target: str,
+    target_id: str,
+) -> None:
+    """幂等写入或更新 PG 实体到外部投影 ID（record_id / event_id / message_id）的映射。"""
+    now = datetime.now(UTC)
+    stmt = (
+        pg_insert(ProjectionMap)
+        .values(
+            id=f"pmap_{uuid4().hex[:12]}",
+            user_id=user_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            target=target,
+            target_id=target_id,
+            updated_at=now,
+        )
+        .on_conflict_do_update(
+            constraint="uq_projection_map_entity_target",
+            set_={"target_id": target_id, "updated_at": now},
+        )
+    )
+    await session.execute(stmt)
+
+
+async def delete_projection_maps(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    target: str,
+    entity_ids: list[str],
+) -> None:
+    """按实体 ID 批量删除投影映射记录。"""
+    if not entity_ids:
+        return
+    await session.execute(
+        delete(ProjectionMap).where(
+            ProjectionMap.user_id == user_id,
+            ProjectionMap.target == target,
+            ProjectionMap.entity_id.in_(entity_ids),
+        )
+    )

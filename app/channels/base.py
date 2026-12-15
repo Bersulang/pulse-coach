@@ -4,12 +4,13 @@ from pydantic import BaseModel, Field
 
 
 class QuickAction(BaseModel):
-    """卡片快捷交互按钮定义（渠道无关抽象）。"""
+    """卡片快捷交互按钮定义（渠道无关抽象；url 非空时渲染为链接跳转按钮）。"""
 
     label: str
     action_id: str
     style: Literal["primary", "default", "danger"] = "default"
     payload: dict[str, Any] = Field(default_factory=dict)
+    url: str | None = None
 
 
 class CoachCard(BaseModel):

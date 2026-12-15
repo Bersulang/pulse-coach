@@ -35,6 +35,7 @@ from app.core.repository import (
     claim_idempotency_key,
     ensure_user,
     get_active_plan,
+    get_feishu_workbook,
     get_idempotent_response,
     get_or_create_thread_run,
     get_thread_run,
@@ -104,17 +105,26 @@ def render_feishu_card(card: CoachCard) -> dict[str, Any]:
             }
         ]
         for action in card.actions:
+            if action.url:
+                behaviors: list[dict[str, Any]] = [
+                    {
+                        "type": "open_url",
+                        "default_url": action.url,
+                    }
+                ]
+            else:
+                behaviors = [
+                    {
+                        "type": "callback",
+                        "value": {"action_id": action.action_id, **action.payload},
+                    }
+                ]
             elements.append(
                 {
                     "tag": "button",
                     "text": {"tag": "plain_text", "content": action.label},
                     "type": action.style,
-                    "behaviors": [
-                        {
-                            "type": "callback",
-                            "value": {"action_id": action.action_id, **action.payload},
-                        }
-                    ],
+                    "behaviors": behaviors,
                 }
             )
 
@@ -1608,11 +1618,34 @@ class FeishuChannelAdapter:
             return card
 
         if event_key == "menu_open_workbook":
-            card = build_menu_placeholder_card(
-                "多维表格「训练本」",
-                "M2",
-                "训练日志、身体数据、饮食记录与趋势仪表盘将自动同步到你的专属飞书多维表格。",
-            )
+            async with AsyncSessionLocal() as session:
+                wb = await get_feishu_workbook(session, user_id)
+            if wb is not None and wb.url:
+                card = CoachCard(
+                    title="我的多维表格「训练本」",
+                    theme="green",
+                    markdown_body=(
+                        "点击下方按钮直接打开你的专属飞书多维表格训练本，"
+                        "查看未来 14 天课表、饮食流水与身体恢复趋势。"
+                    ),
+                    actions=[
+                        QuickAction(
+                            label="打开训练本",
+                            action_id="open_workbook",
+                            style="primary",
+                            url=wb.url,
+                        )
+                    ],
+                )
+            else:
+                card = CoachCard(
+                    title="多维表格「训练本」尚未创建",
+                    theme="blue",
+                    markdown_body=(
+                        "你的专属多维表格「训练本」尚未创建，"
+                        "完成建档并确认方案后会自动创建并推送打开链接。"
+                    ),
+                )
             await self.send_card(open_id, card)
             return card
 
