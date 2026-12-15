@@ -8,6 +8,13 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel
 
+from app.schemas.diet import (
+    DetectedFoodDraft,
+    NutritionLabelDraft,
+    RebalanceMealDraft,
+    RoughTextParseDraft,
+    VisionMealAnalysisDraft,
+)
 from app.schemas.fitness import (
     DailyWorkoutDraft,
     DietPlanDraft,
@@ -24,7 +31,17 @@ def _extract_last_content(messages: Any) -> str:
     if isinstance(messages, list) and messages:
         last = messages[-1]
         content = getattr(last, "content", last)
-        return content if isinstance(content, str) else str(content)
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            text_parts = [
+                part.get("text", "")
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            if text_parts:
+                return "\n".join(text_parts)
+        return str(content)
     return ""
 
 
@@ -185,6 +202,163 @@ def _build_mock_diet_draft(payload: dict[str, Any]) -> DietPlanDraft:
     return DietPlanDraft(meals=meals, evidence_ids=[e["evidence_id"] for e in evidence[:2]])
 
 
+def _build_mock_vision_draft(raw_text: str) -> VisionMealAnalysisDraft:
+    """沙盒确定性视觉识图草案：默认返回中式成品餐盘，含 label/包装 关键词时返回成分表。"""
+    if "label" in raw_text.lower() or "包装" in raw_text:
+        return VisionMealAnalysisDraft(
+            scene_type="nutrition_label",
+            nutrition_label=NutritionLabelDraft(
+                product_name="高蛋白燕麦能量棒（示例包装）",
+                basis_grams=100.0,
+                energy_value=1674.0,
+                energy_unit="kJ",
+                protein_g=24.0,
+                carbs_g=42.0,
+                fat_g=12.0,
+                consumed_grams=150.0,
+            ),
+            notes="沙盒模拟营养成分表识别（原始单位 kJ）",
+        )
+
+    return VisionMealAnalysisDraft(
+        scene_type="plated_meal",
+        detected_foods=[
+            DetectedFoodDraft(
+                food_id="chicken_breast",
+                estimated_grams=180.0,
+                cooking_method="stir_fried",
+                confidence="high",
+            ),
+            DetectedFoodDraft(
+                food_id="steamed_white_rice",
+                estimated_grams=200.0,
+                cooking_method="steamed_boiled",
+                confidence="high",
+            ),
+            DetectedFoodDraft(
+                food_id="broccoli_steamed",
+                estimated_grams=120.0,
+                cooking_method="steamed_boiled",
+                confidence="high",
+            ),
+        ],
+        notes="",
+    )
+
+
+def _build_mock_rough_text_draft(_raw_text: str) -> RoughTextParseDraft:
+    """沙盒确定性粗放文本解析草案，严格锚定 data/foods.json。"""
+    return RoughTextParseDraft(
+        items=[
+            DetectedFoodDraft(
+                food_id="lean_beef",
+                estimated_grams=120.0,
+                cooking_method="braised_fried",
+                confidence="medium",
+            ),
+            DetectedFoodDraft(
+                food_id="steamed_white_rice",
+                estimated_grams=220.0,
+                cooking_method="steamed_boiled",
+                confidence="medium",
+            ),
+        ],
+        notes="",
+    )
+
+
+def _build_mock_rebalance_draft(payload: dict[str, Any]) -> RebalanceMealDraft:
+    """沙盒确定性动态再平衡草案：严格从过敏安全池中优先分配高蛋白低脂组合。"""
+    foods: list[dict[str, Any]] = payload.get("available_foods", [])
+    if not foods:
+        raise ValueError("RebalanceMealDraft 缺少可用的安全食材池 available_foods")
+
+    rem_kcal = max(150.0, float(payload.get("remaining_calories") or 500.0))
+    rem_protein = max(15.0, float(payload.get("remaining_protein_g") or 40.0))
+    meal_types = payload.get("remaining_meal_types") or ["dinner"]
+    meal_count = len(meal_types)
+
+    proteins = [f for f in foods if f.get("category") == "protein"]
+    if proteins:
+        proteins.sort(
+            key=lambda f: (
+                -float(f["protein_per_100g"]) / max(float(f["kcal_per_100g"]), 1.0),
+                float(f["fat_per_100g"]),
+                f["food_id"],
+            )
+        )
+        pro_food = proteins[0]
+    else:
+        pro_food = foods[0]
+
+    carbs = [f for f in foods if f.get("category") == "carbs"]
+    carb_food = carbs[0] if carbs else None
+
+    vegs = [f for f in foods if f.get("category") == "vegetable"]
+    veg_food = vegs[0] if vegs else None
+
+    veg_g_per_meal = 0.0
+    veg_kcal_total = 0.0
+    if veg_food is not None:
+        veg_kcal_100 = float(veg_food["kcal_per_100g"])
+        for candidate_g in (150.0, 100.0):
+            total_v_kcal = veg_kcal_100 * (candidate_g / 100.0) * meal_count
+            if total_v_kcal <= rem_kcal * 0.20:
+                veg_g_per_meal = candidate_g
+                veg_kcal_total = total_v_kcal
+                break
+
+    budget_after_veg = max(50.0, rem_kcal - veg_kcal_total)
+    pro_density = max(float(pro_food["protein_per_100g"]), 1.0)
+    pro_kcal_100 = max(float(pro_food["kcal_per_100g"]), 1.0)
+
+    raw_pro_g = (rem_protein / pro_density) * 100.0
+    max_pro_g = (budget_after_veg * 0.95 / pro_kcal_100) * 100.0
+    pro_g_total = round(min(max(40.0 * meal_count, raw_pro_g), max_pro_g, 500.0 * meal_count), 1)
+    pro_g_total = max(20.0 * meal_count, pro_g_total)
+
+    kcal_used = veg_kcal_total + pro_kcal_100 * (pro_g_total / 100.0)
+    kcal_for_carb = max(0.0, rem_kcal - kcal_used)
+    carb_g_total = 0.0
+    if carb_food is not None and float(carb_food["kcal_per_100g"]) > 0 and kcal_for_carb >= 30.0:
+        carb_g_total = round(
+            min(800.0 * meal_count, (kcal_for_carb / float(carb_food["kcal_per_100g"])) * 100.0),
+            1,
+        )
+
+    meals: list[MealDraft] = []
+    for meal_type in meal_types:
+        items = [
+            MealFoodDraft(
+                food_id=pro_food["food_id"],
+                grams=round(pro_g_total / meal_count, 1),
+                prep_note="水煮或少油清煎（高蛋白控脂）",
+            )
+        ]
+        if carb_food is not None and carb_g_total >= 20.0 * meal_count:
+            items.append(
+                MealFoodDraft(
+                    food_id=carb_food["food_id"],
+                    grams=round(carb_g_total / meal_count, 1),
+                    prep_note="按剩余热量精准控量",
+                )
+            )
+        if veg_food is not None and veg_g_per_meal > 0:
+            items.append(
+                MealFoodDraft(
+                    food_id=veg_food["food_id"],
+                    grams=veg_g_per_meal,
+                    prep_note="白灼增加饱腹感",
+                )
+            )
+        meals.append(MealDraft(meal_type=meal_type, foods=items))
+
+    return RebalanceMealDraft(
+        meals=meals,
+        rationale="已结合剩余热量与蛋白质缺口，严格在安全食材池中优先分配高蛋白低脂组合。",
+    )
+
+
 class FakeStructuredChatModel(BaseChatModel):
     """官网沙盒与零成本评测专用的确定性 Mock 模型切面（对应 ADR-11）。
 
@@ -217,6 +391,10 @@ class FakeStructuredChatModel(BaseChatModel):
             raw = _extract_last_content(messages)
             if isinstance(schema, type) and schema.__name__ == "UserProfilePatch":
                 return schema.model_validate(_build_mock_profile_patch(raw))
+            if schema is VisionMealAnalysisDraft:
+                return _build_mock_vision_draft(raw)
+            if schema is RoughTextParseDraft:
+                return _build_mock_rough_text_draft(raw)
             payload = json.loads(raw)
             if schema is WorkoutPlanDraft:
                 return _build_mock_workout_draft(
@@ -226,6 +404,8 @@ class FakeStructuredChatModel(BaseChatModel):
                 )
             if schema is DietPlanDraft:
                 return _build_mock_diet_draft(payload)
+            if schema is RebalanceMealDraft:
+                return _build_mock_rebalance_draft(payload)
             raise ValueError(f"FakeStructuredChatModel 暂不支持目标 Schema: {schema}")
 
         fn: Callable[[Any], BaseModel] = _invoke
