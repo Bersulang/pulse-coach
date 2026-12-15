@@ -1,5 +1,8 @@
+import asyncio
+import threading
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -8,7 +11,11 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import delete, select
 
 from app.agent.orchestrator import CoachReply, parse_telemetry_command
+from app.channels.base import CoachCard
 from app.channels.feishu import (
+    FeishuChannelAdapter,
+    _bind_ws_event_loop,
+    _build_feishu_event_handler,
     build_coach_reply_card,
     build_proactive_card,
     extract_text_from_feishu_content,
@@ -17,7 +24,7 @@ from app.channels.feishu import (
 )
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.models import ActivePlan, EventIdempotencyLog, User
+from app.core.models import ActivePlan, DietLog, EventIdempotencyLog, User
 from app.core.proactive import is_quiet_hours
 from app.core.repository import (
     ensure_user,
@@ -228,6 +235,8 @@ def test_feishu_card_2_0_rendering_and_content_extraction() -> None:
     rendered = render_feishu_card(card)
 
     assert rendered["schema"] == "2.0"
+    assert rendered["config"] == {"update_multi": True}
+    assert "wide_screen_mode" not in rendered["config"]
     assert rendered["header"]["template"] == "orange"
     elements = rendered["body"]["elements"]
     assert elements[0]["tag"] == "markdown"
@@ -246,8 +255,11 @@ def test_feishu_card_2_0_rendering_and_content_extraction() -> None:
     )
     diet_rendered = render_feishu_card(build_coach_reply_card(diet_reply))
     assert diet_rendered["schema"] == "2.0"
+    assert diet_rendered["config"] == {"update_multi": True}
     diet_buttons = [el for el in diet_rendered["body"]["elements"] if el["tag"] == "button"]
     assert [b["text"]["content"] for b in diet_buttons] == ["确认入账", "放弃"]
+    assert diet_buttons[0]["behaviors"][0]["value"] == {"action_id": "diet_confirm_meal"}
+    assert diet_buttons[1]["behaviors"][0]["value"] == {"action_id": "diet_discard_meal"}
 
     safety_rendered = render_feishu_card(
         build_coach_reply_card(CoachReply(intent="safety_blocked", text="请立即就医"))
@@ -730,4 +742,378 @@ async def test_single_window_chat_message_and_memories(
         assert memories[0]["category"] == "food_preference"
         assert "香菜" in memories[0]["content"]
     finally:
+        await _cleanup_phase3_test_user(user_id)
+
+
+# =============================================================================
+# 3. P0 飞书主链路回归测试（独立事件循环、消息去重、预览缓存与卡片按钮回调）
+# =============================================================================
+
+_TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+    b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+class _FakeFeishuAdapter(FeishuChannelAdapter):
+    """零网络依赖的飞书适配器测试替身，完整记录发卡与 Patch 行为。"""
+
+    def __init__(self, *, owner_open_id: str = "", is_sandbox: bool = True) -> None:
+        self.app_id = "cli_test_fake"
+        self._app_secret = "secret_test_fake"
+        self.owner_open_id = owner_open_id
+        self.is_sandbox = is_sandbox
+        self.sent_cards: list[tuple[str, str, CoachCard]] = []
+        self.updated_cards: list[tuple[str, CoachCard]] = []
+        self._seq = 0
+
+    async def send_text(self, target_id: str, text: str) -> str | None:
+        self._seq += 1
+        return f"om_txt_{self._seq}_{uuid4().hex[:6]}"
+
+    async def send_card(self, target_id: str, card: CoachCard) -> str | None:
+        self._seq += 1
+        msg_id = f"om_card_{self._seq}_{uuid4().hex[:6]}"
+        self.sent_cards.append((target_id, msg_id, card))
+        return msg_id
+
+    async def update_card(self, message_id: str, card: CoachCard) -> bool:
+        self.updated_cards.append((message_id, card))
+        return True
+
+    async def download_image_resource(self, message_id: str, image_key: str) -> bytes | None:
+        return _TINY_PNG
+
+
+async def test_bind_ws_event_loop_isolates_from_running_main_loop() -> None:
+    """回归测试：在运行中的主循环导入 lark_oapi.ws.client 后，子线程必须切换为独立未运行 loop。"""
+    import lark_oapi.ws.client as ws_mod
+
+    main_loop = asyncio.get_running_loop()
+    original_loop = ws_mod.loop
+    ws_mod.loop = main_loop  # 模拟在 uvicorn lifespan 主循环内首次导入时的污染状态
+    bound_holder: dict[str, Any] = {}
+
+    def _worker() -> None:
+        new_loop = _bind_ws_event_loop()
+        bound_holder["returned"] = new_loop
+        bound_holder["module_loop"] = ws_mod.loop
+        bound_holder["is_running"] = ws_mod.loop.is_running()
+
+    try:
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+        new_loop = bound_holder["returned"]
+        assert bound_holder["module_loop"] is new_loop
+        assert new_loop is not main_loop
+        assert bound_holder["is_running"] is False
+    finally:
+        created = bound_holder.get("returned")
+        if isinstance(created, asyncio.AbstractEventLoop) and not created.is_closed():
+            created.close()
+        ws_mod.loop = original_loop
+
+
+async def test_feishu_message_dedup_and_preview_cache() -> None:
+    """同一 message_id 重投必须去重；餐食拍照预览必须按卡片 message_id 写入服务端缓存。"""
+    suffix = uuid4().hex[:8]
+    open_id = f"ou_dedup_{suffix}"
+    user_id = f"feishu_{open_id}"
+    incoming_msg_id = f"om_in_{suffix}"
+    adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+    card_msg_id: str | None = None
+
+    try:
+        first_reply = await adapter.handle_feishu_message_async(
+            open_id=open_id,
+            message_id=incoming_msg_id,
+            text="",
+            image_key="img_v3_test_key",
+        )
+        assert first_reply is not None
+        assert first_reply.card_type == "diet_preview"
+        assert len(adapter.sent_cards) == 1
+        assert len(adapter.updated_cards) == 1
+        card_msg_id = adapter.sent_cards[0][1]
+
+        # 验证服务端预览缓存已写入 event_idempotency_logs
+        async with AsyncSessionLocal() as session:
+            cached = await session.get(EventIdempotencyLog, f"feishu_diet_preview:{card_msg_id}")
+            assert cached is not None
+            assert cached.response_snapshot["meal_type"] == first_reply.card_payload["meal_type"]
+            assert len(cached.response_snapshot["items"]) >= 1
+
+        # 相同 message_id 重复投递：直接跳过，不再发占位卡或二次调用模型
+        second_reply = await adapter.handle_feishu_message_async(
+            open_id=open_id,
+            message_id=incoming_msg_id,
+            text="",
+            image_key="img_v3_test_key",
+        )
+        assert second_reply is None
+        assert len(adapter.sent_cards) == 1
+        assert len(adapter.updated_cards) == 1
+    finally:
+        async with AsyncSessionLocal() as session:
+            keys = [f"feishu_msg:{incoming_msg_id}"]
+            if card_msg_id:
+                keys.append(f"feishu_diet_preview:{card_msg_id}")
+            await session.execute(
+                delete(EventIdempotencyLog).where(EventIdempotencyLog.idempotency_key.in_(keys))
+            )
+            await session.commit()
+        await _cleanup_phase3_test_user(user_id)
+
+
+async def test_feishu_card_action_callbacks_confirm_discard_readiness_and_guards() -> None:
+    """覆盖卡片回调全链路：确认入账+幂等、放弃、准备度选择、非主人拦截、缓存缺失与 Toast。"""
+    from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTrigger
+
+    suffix = uuid4().hex[:8]
+    owner_open_id = f"ou_owner_{suffix}"
+    user_id = f"feishu_{owner_open_id}"
+    incoming_msg_id = f"om_photo_{suffix}"
+    discard_msg_id = f"om_discard_{suffix}"
+    readiness_msg_id = f"om_ready_{suffix}"
+    stranger_msg_id = f"om_stranger_{suffix}"
+    missing_msg_id = f"om_missing_{suffix}"
+    callback_msg_id = f"om_cb_{suffix}"
+
+    adapter = _FakeFeishuAdapter(owner_open_id=owner_open_id, is_sandbox=True)
+    card_msg_id: str | None = None
+
+    try:
+        await _seed_user_with_plan(user_id, is_sandbox=True, tdee_target=2000.0)
+
+        # 1. 先发送一张餐食图片，生成预览卡片并写入服务端预览缓存
+        preview_reply = await adapter.handle_feishu_message_async(
+            open_id=owner_open_id,
+            message_id=incoming_msg_id,
+            text="",
+            image_key="img_v3_lunch",
+        )
+        assert preview_reply is not None and preview_reply.card_type == "diet_preview"
+        card_msg_id = adapter.sent_cards[0][1]
+
+        # 2. 确认入账（首次）+ 重复回调（幂等）-> 严格只写入 1 条 diet_log
+        confirmed_card = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=card_msg_id,
+            action_id="diet_confirm_meal",
+            value={"action_id": "diet_confirm_meal"},
+        )
+        assert confirmed_card is not None
+        assert "已入账" in confirmed_card.markdown_body
+        assert "今日剩余预算" in confirmed_card.markdown_body
+        assert confirmed_card.actions == []
+        assert adapter.updated_cards[-1] == (card_msg_id, confirmed_card)
+
+        updates_after_first = len(adapter.updated_cards)
+        dup_result = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=card_msg_id,
+            action_id="diet_confirm_meal",
+            value={"action_id": "diet_confirm_meal"},
+        )
+        assert dup_result is None
+        assert len(adapter.updated_cards) == updates_after_first
+
+        async with AsyncSessionLocal() as session:
+            logs_res = await session.execute(select(DietLog).where(DietLog.user_id == user_id))
+            diet_logs = list(logs_res.scalars().all())
+            assert len(diet_logs) == 1
+            assert diet_logs[0].client_request_id == card_msg_id
+
+        # 3. 放弃本次记录 -> Patch 收口且不新增 diet_log
+        discard_card = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=discard_msg_id,
+            action_id="diet_discard_meal",
+            value={"action_id": "diet_discard_meal"},
+        )
+        assert discard_card is not None
+        assert "已放弃本次记录" in discard_card.markdown_body
+        assert discard_card.actions == []
+
+        # 4. 准备度选择 -> 记录到幂等表并 Patch 收口去掉按钮
+        readiness_card = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=readiness_msg_id,
+            action_id="readiness_accept_deload",
+            value={"action_id": "readiness_accept_deload", "local_date": "2026-05-04"},
+        )
+        assert readiness_card is not None
+        assert "已选择：接受降载" in readiness_card.markdown_body
+        assert readiness_card.actions == []
+        async with AsyncSessionLocal() as session:
+            choice_row = await session.get(
+                EventIdempotencyLog,
+                f"feishu_card_action:{readiness_msg_id}",
+            )
+            assert choice_row is not None
+            assert choice_row.response_snapshot["choice"] == "接受降载"
+
+        # 5. 非主人回调被忽略（异步入口 + 同步事件分发器双层防线）
+        updates_before_stranger = len(adapter.updated_cards)
+        stranger_res = await adapter.handle_card_action_async(
+            open_id="ou_stranger_intruder",
+            open_message_id=stranger_msg_id,
+            action_id="readiness_keep_plan",
+            value={"action_id": "readiness_keep_plan"},
+        )
+        assert stranger_res is None
+        assert len(adapter.updated_cards) == updates_before_stranger
+
+        handler = _build_feishu_event_handler(
+            asyncio.get_running_loop(),
+            adapter,
+            owner_open_id=owner_open_id,
+        )
+        processor = handler._callback_processor_map["p2.card.action.trigger"]
+
+        stranger_evt = P2CardActionTrigger(
+            {
+                "event": {
+                    "operator": {"open_id": "ou_stranger_intruder"},
+                    "context": {"open_message_id": stranger_msg_id},
+                    "action": {"value": {"action_id": "readiness_keep_plan"}},
+                }
+            }
+        )
+        stranger_resp = processor.do(stranger_evt)
+        assert stranger_resp.toast is not None
+        assert stranger_resp.toast.type == "warning"
+
+        owner_evt = P2CardActionTrigger(
+            {
+                "event": {
+                    "operator": {"open_id": owner_open_id},
+                    "context": {"open_message_id": callback_msg_id},
+                    "action": {"value": {"action_id": "diet_discard_meal"}},
+                }
+            }
+        )
+        owner_resp = processor.do(owner_evt)
+        assert owner_resp.toast is not None
+        assert owner_resp.toast.type == "info"
+        assert "已收到" in (owner_resp.toast.content or "")
+        # 等待已投递回主循环的协程完成，便于随后统一清理
+        await asyncio.sleep(0.1)
+
+        # 6. 缓存缺失 -> Patch 为过期提示且不新增 diet_log
+        expired_card = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=missing_msg_id,
+            action_id="diet_confirm_meal",
+            value={"action_id": "diet_confirm_meal"},
+        )
+        assert expired_card is not None
+        assert "预览已过期，请重新拍照" in expired_card.markdown_body
+        assert expired_card.actions == []
+
+        async with AsyncSessionLocal() as session:
+            logs_res = await session.execute(select(DietLog).where(DietLog.user_id == user_id))
+            assert len(list(logs_res.scalars().all())) == 1
+    finally:
+        async with AsyncSessionLocal() as session:
+            keys = [
+                f"feishu_msg:{incoming_msg_id}",
+                f"feishu_card_action:{discard_msg_id}",
+                f"feishu_card_action:{readiness_msg_id}",
+                f"feishu_card_action:{stranger_msg_id}",
+                f"feishu_card_action:{missing_msg_id}",
+                f"feishu_card_action:{callback_msg_id}",
+            ]
+            if card_msg_id:
+                keys.append(f"feishu_diet_preview:{card_msg_id}")
+                keys.append(f"feishu_card_action:{card_msg_id}")
+            await session.execute(
+                delete(EventIdempotencyLog).where(EventIdempotencyLog.idempotency_key.in_(keys))
+            )
+            await session.commit()
+        await _cleanup_phase3_test_user(user_id)
+
+
+async def test_feishu_card_action_confirm_failure_preserves_buttons_and_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """confirm_meal_service 抛错时应 Patch 橙色失败卡并保留双按钮，恢复后重试可恰好入账 1 条。"""
+    suffix = uuid4().hex[:8]
+    owner_open_id = f"ou_retry_{suffix}"
+    user_id = f"feishu_{owner_open_id}"
+    incoming_msg_id = f"om_retry_in_{suffix}"
+    adapter = _FakeFeishuAdapter(owner_open_id=owner_open_id, is_sandbox=True)
+    card_msg_id: str | None = None
+
+    async def _failing_confirm(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("模拟入账/再平衡服务临时故障")
+
+    try:
+        await _seed_user_with_plan(user_id, is_sandbox=True, tdee_target=2100.0)
+
+        preview_reply = await adapter.handle_feishu_message_async(
+            open_id=owner_open_id,
+            message_id=incoming_msg_id,
+            text="",
+            image_key="img_v3_retry",
+        )
+        assert preview_reply is not None and preview_reply.card_type == "diet_preview"
+        card_msg_id = adapter.sent_cards[0][1]
+
+        # 1. 注入故障：回调不得抛未捕获异常，Patch 橙色失败卡且保留「确认入账 / 放弃」两按钮
+        monkeypatch.setattr("app.channels.feishu.confirm_meal_service", _failing_confirm)
+        failed_card = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=card_msg_id,
+            action_id="diet_confirm_meal",
+            value={"action_id": "diet_confirm_meal"},
+        )
+        assert failed_card is not None
+        assert failed_card.theme == "orange"
+        assert "处理失败，请稍后重试" in failed_card.markdown_body
+        assert [a.label for a in failed_card.actions] == ["确认入账", "放弃"]
+        assert [a.action_id for a in failed_card.actions] == [
+            "diet_confirm_meal",
+            "diet_discard_meal",
+        ]
+        assert adapter.updated_cards[-1] == (card_msg_id, failed_card)
+
+        async with AsyncSessionLocal() as session:
+            action_row = await session.get(EventIdempotencyLog, f"feishu_card_action:{card_msg_id}")
+            assert action_row is None
+            logs_res = await session.execute(select(DietLog).where(DietLog.user_id == user_id))
+            assert len(list(logs_res.scalars().all())) == 0
+
+        # 2. 恢复正常后再次点击「确认入账」：成功入账且恰好 1 条 diet_log，收口去掉按钮
+        monkeypatch.undo()
+        ok_card = await adapter.handle_card_action_async(
+            open_id=owner_open_id,
+            open_message_id=card_msg_id,
+            action_id="diet_confirm_meal",
+            value={"action_id": "diet_confirm_meal"},
+        )
+        assert ok_card is not None
+        assert ok_card.theme == "green"
+        assert "已入账" in ok_card.markdown_body
+        assert ok_card.actions == []
+
+        async with AsyncSessionLocal() as session:
+            action_row = await session.get(EventIdempotencyLog, f"feishu_card_action:{card_msg_id}")
+            assert action_row is not None
+            logs_res = await session.execute(select(DietLog).where(DietLog.user_id == user_id))
+            assert len(list(logs_res.scalars().all())) == 1
+    finally:
+        async with AsyncSessionLocal() as session:
+            keys = [f"feishu_msg:{incoming_msg_id}"]
+            if card_msg_id:
+                keys.append(f"feishu_diet_preview:{card_msg_id}")
+                keys.append(f"feishu_card_action:{card_msg_id}")
+            await session.execute(
+                delete(EventIdempotencyLog).where(EventIdempotencyLog.idempotency_key.in_(keys))
+            )
+            await session.commit()
         await _cleanup_phase3_test_user(user_id)

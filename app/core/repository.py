@@ -250,6 +250,28 @@ async def save_idempotent_response(
     await session.execute(stmt)
 
 
+async def claim_idempotency_key(
+    session: AsyncSession,
+    *,
+    idempotency_key: str,
+    event_type: str,
+    snapshot: dict[str, Any],
+) -> bool:
+    """原子占位幂等键：首次插入返回 True，键已存在（重复事件）返回 False。"""
+    stmt = (
+        pg_insert(EventIdempotencyLog)
+        .values(
+            idempotency_key=idempotency_key,
+            event_type=event_type,
+            response_snapshot=snapshot,
+        )
+        .on_conflict_do_nothing(index_elements=[EventIdempotencyLog.idempotency_key])
+        .returning(EventIdempotencyLog.idempotency_key)
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none() is not None
+
+
 async def insert_diet_log(
     session: AsyncSession,
     *,

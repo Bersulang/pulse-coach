@@ -1,16 +1,11 @@
 from datetime import date
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from langchain_core.language_models.chat_models import BaseChatModel
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.graphs.vision_diet import (
-    build_vision_diet_rebalance_graph,
-    evaluate_daily_budget,
-)
-from app.common.exceptions import AppException, ErrorCode
+from app.agent.graphs.vision_diet import evaluate_daily_budget
 from app.common.security import (
     MAX_IMAGE_BYTES,
     ByokCredentials,
@@ -20,16 +15,13 @@ from app.common.security import (
     validate_image_upload,
 )
 from app.core.database import get_db_session
+from app.core.diet_service import confirm_meal_service
 from app.core.llm import get_llm
 from app.core.repository import (
-    ensure_user,
     get_active_plan,
     get_daily_diet_logs,
-    get_idempotent_response,
     get_user_profile,
-    insert_diet_log,
     resolve_local_date,
-    save_idempotent_response,
 )
 from app.schemas.diet import (
     LoggedMealRecord,
@@ -46,12 +38,9 @@ from app.tools.diet_vision import (
     analyze_meal_photo,
     estimate_rough_meal_text,
     estimate_rough_preset,
-    recompute_confirmed_items,
 )
 
 router = APIRouter(prefix="/api/v1/diet", tags=["diet"])
-
-_rebalance_graph = build_vision_diet_rebalance_graph()
 
 
 def _build_llm(
@@ -70,21 +59,6 @@ def _build_llm(
         model=byok.model,
         use_mock=False,
     )
-
-
-def _build_rebalance_config(
-    principal: RequestPrincipal,
-    byok: ByokCredentials,
-) -> dict[str, Any]:
-    """构建动态再平衡子图 RunnableConfig（沙盒强制 Mock，BYOK 密钥仅内存透传）。"""
-    configurable: dict[str, Any] = {
-        "use_mock": principal.is_sandbox,
-    }
-    if not principal.is_sandbox and byok.api_key is not None:
-        configurable["byok_api_key"] = byok.api_key.get_secret_value()
-        configurable["byok_base_url"] = byok.base_url
-        configurable["byok_model"] = byok.model
-    return {"configurable": configurable}
 
 
 @router.post("/analyze-photo", response_model=MealEstimatePreview)
@@ -130,85 +104,13 @@ async def confirm_meal(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> MealConfirmResponse:
     """确认饮食入账：幂等防重 → 服务端权威重算 → 写库 → 每日预算评估与动态再平衡。"""
-    idempotency_key = f"diet_confirm:{principal.user_id}:{body.client_request_id}"
-    cached = await get_idempotent_response(session, idempotency_key)
-    if cached is not None:
-        return MealConfirmResponse.model_validate(cached).model_copy(
-            update={"idempotent_replay": True}
-        )
-
-    items, total_kcal, total_pro, total_carbs, total_fat = recompute_confirmed_items(body.items)
-    await ensure_user(session, principal.user_id, is_sandbox=principal.is_sandbox)
-    profile = await get_user_profile(session, principal.user_id)
-    active_plan = await get_active_plan(session, principal.user_id)
-
-    tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
-    local_date = resolve_local_date(tz_name, body.local_date)
-
-    try:
-        log = await insert_diet_log(
-            session,
-            user_id=principal.user_id,
-            local_date=local_date,
-            meal_type=body.meal_type,
-            logging_precision=body.logging_precision,
-            calories=total_kcal,
-            protein_g=total_pro,
-            carbs_g=total_carbs,
-            fat_g=total_fat,
-            items=items,
-            client_request_id=body.client_request_id,
-        )
-    except IntegrityError as exc:
-        await session.rollback()
-        replayed = await get_idempotent_response(session, idempotency_key)
-        if replayed is not None:
-            return MealConfirmResponse.model_validate(replayed).model_copy(
-                update={"idempotent_replay": True}
-            )
-        raise AppException(ErrorCode.VALIDATION_ERROR, "重复的饮食确认请求") from exc
-
-    daily_logs = await get_daily_diet_logs(session, principal.user_id, local_date)
-    budget, remaining_meals = evaluate_daily_budget(
-        local_date=local_date,
-        timezone_name=tz_name,
-        daily_logs=daily_logs,
-        active_plan=active_plan,
-        latest_meal_type=body.meal_type,
-        latest_meal_calories=total_kcal,
-    )
-
-    graph_out = await _rebalance_graph.ainvoke(
-        {
-            "user_profile": profile,
-            "budget": budget,
-            "remaining_meal_types": remaining_meals,
-        },
-        config=_build_rebalance_config(principal, byok),
-    )
-    rebalance = graph_out["rebalance"]
-
-    response = MealConfirmResponse(
-        log_id=log.id,
-        idempotent_replay=False,
-        local_date=local_date,
-        meal_type=body.meal_type,
-        logging_precision=body.logging_precision,
-        calories=total_kcal,
-        protein_g=total_pro,
-        carbs_g=total_carbs,
-        fat_g=total_fat,
-        budget=budget,
-        rebalance=rebalance,
-    )
-    await save_idempotent_response(
+    return await confirm_meal_service(
         session,
-        idempotency_key=idempotency_key,
-        event_type="diet_confirm",
-        snapshot=response.model_dump(mode="json"),
+        user_id=principal.user_id,
+        is_sandbox=principal.is_sandbox,
+        request=body,
+        byok=byok,
     )
-    await session.commit()
-    return response
 
 
 @router.get("/today-budget", response_model=TodayBudgetResponse)
