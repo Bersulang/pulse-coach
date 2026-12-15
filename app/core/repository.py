@@ -1,24 +1,30 @@
+import secrets
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.exceptions import AppException, ErrorCode
+from app.common.security import hash_webhook_token, verify_webhook_token
 from app.core.models import (
     ActivePlan,
+    BiometricLog,
+    CoachMemory,
     DietLog,
     EventIdempotencyLog,
     ThreadRun,
     User,
     UserProfileModel,
+    WorkoutLog,
 )
 from app.schemas.diet import LoggingPrecision, MealFoodEstimate
-from app.schemas.fitness import MealType, UserProfile
+from app.schemas.fitness import ConfidenceLevel, MealType, UserProfile
+from app.schemas.telemetry import BiometricInput, MemoryCategory, WorkoutLogStatus
 
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _USER_THREAD_TTL = timedelta(hours=24)
@@ -287,6 +293,356 @@ async def get_daily_diet_logs(
         select(DietLog)
         .where(DietLog.user_id == user_id, DietLog.local_date == local_date)
         .order_by(DietLog.recorded_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+# =============================================================================
+# Phase 3: 遥测体征、训练打卡、乐观锁演进、长期记忆与主动心跳持久化接口
+# =============================================================================
+
+
+async def rotate_webhook_token(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    is_sandbox: bool = False,
+) -> str:
+    """轮换用户独立 Webhook 令牌（库内仅存 SHA-256 哈希，明文仅本次返回）。"""
+    await ensure_user(session, user_id, is_sandbox=is_sandbox)
+    raw_token = f"wh_{secrets.token_urlsafe(24)}"
+    token_hash = hash_webhook_token(raw_token)
+    await session.execute(
+        update(User).where(User.id == user_id).values(webhook_token_hash=token_hash)
+    )
+    await session.flush()
+    return raw_token
+
+
+async def resolve_user_by_webhook_token(
+    session: AsyncSession,
+    raw_token: str,
+) -> User | None:
+    """通过独立 Webhook 令牌安全反查归属用户（常量时间校验防侧信道）。"""
+    cleaned = (raw_token or "").strip()
+    if not cleaned:
+        return None
+    token_hash = hash_webhook_token(cleaned)
+    stmt = select(User).where(User.webhook_token_hash == token_hash)
+    user = (await session.execute(stmt)).scalar_one_or_none()
+    if user is None or user.webhook_token_hash is None:
+        return None
+    if not verify_webhook_token(cleaned, user.webhook_token_hash):
+        return None
+    return user
+
+
+async def upsert_biometric_log(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+    data: BiometricInput,
+    readiness_score: int | None = None,
+) -> tuple[BiometricLog, int | None]:
+    """按 (user_id, local_date, source) 原子 Upsert 体征日志，局部上报保留已有非空字段。"""
+    existing_stmt = select(BiometricLog).where(
+        BiometricLog.user_id == user_id,
+        BiometricLog.local_date == local_date,
+        BiometricLog.source == data.source,
+    )
+    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
+    previous_readiness_score = existing.readiness_score if existing is not None else None
+
+    weight_kg = (
+        Decimal(str(round(data.weight_kg, 2)))
+        if data.weight_kg is not None
+        else (existing.weight_kg if existing is not None else None)
+    )
+    sleep_hours = (
+        Decimal(str(round(data.sleep_hours, 2)))
+        if data.sleep_hours is not None
+        else (existing.sleep_hours if existing is not None else None)
+    )
+    rhr = data.rhr if data.rhr is not None else (existing.rhr if existing is not None else None)
+    hrv = (
+        Decimal(str(round(data.hrv, 2)))
+        if data.hrv is not None
+        else (existing.hrv if existing is not None else None)
+    )
+    merged_doms: dict[str, Any] = dict(existing.doms_json) if existing is not None else {}
+    if data.doms:
+        merged_doms.update(data.doms)
+    resolved_readiness = (
+        readiness_score
+        if readiness_score is not None
+        else (existing.readiness_score if existing is not None else None)
+    )
+    now = datetime.now(UTC)
+
+    insert_stmt = (
+        pg_insert(BiometricLog)
+        .values(
+            id=f"bio_{uuid4().hex[:12]}",
+            user_id=user_id,
+            local_date=local_date,
+            source=data.source,
+            weight_kg=weight_kg,
+            sleep_hours=sleep_hours,
+            rhr=rhr,
+            hrv=hrv,
+            doms_json=merged_doms,
+            readiness_score=resolved_readiness,
+            recorded_at=now,
+        )
+        .on_conflict_do_update(
+            constraint="uq_biometric_logs_day_source",
+            set_={
+                "weight_kg": weight_kg,
+                "sleep_hours": sleep_hours,
+                "rhr": rhr,
+                "hrv": hrv,
+                "doms_json": merged_doms,
+                "readiness_score": resolved_readiness,
+                "recorded_at": now,
+            },
+        )
+        .returning(BiometricLog)
+    )
+    row = (
+        await session.scalars(
+            select(BiometricLog)
+            .from_statement(insert_stmt)
+            .execution_options(populate_existing=True)
+        )
+    ).one()
+    return row, previous_readiness_score
+
+
+async def get_recent_biometric_logs(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    end_date: date,
+    days: int = 14,
+) -> list[BiometricLog]:
+    """查询截止 end_date 的近 N 天体征日志（按日期与记录时间升序）。"""
+    start_date = end_date - timedelta(days=max(days, 1) - 1)
+    stmt = (
+        select(BiometricLog)
+        .where(
+            BiometricLog.user_id == user_id,
+            BiometricLog.local_date >= start_date,
+            BiometricLog.local_date <= end_date,
+        )
+        .order_by(BiometricLog.local_date.asc(), BiometricLog.recorded_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def upsert_workout_log(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    plan_id: str | None,
+    day_index: int,
+    local_date: date,
+    status: WorkoutLogStatus,
+    rpe_score: int | None,
+    sets_detail: list[dict[str, Any]],
+) -> tuple[WorkoutLog, bool]:
+    """幂等写入训练打卡日志：同 (user_id, plan_id, day_index, local_date) 重复上报直接回放。"""
+    plan_cond = WorkoutLog.plan_id.is_(None) if plan_id is None else WorkoutLog.plan_id == plan_id
+    existing_stmt = select(WorkoutLog).where(
+        WorkoutLog.user_id == user_id,
+        plan_cond,
+        WorkoutLog.day_index == day_index,
+        WorkoutLog.local_date == local_date,
+    )
+    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
+    if existing is not None:
+        return existing, True
+
+    row = WorkoutLog(
+        id=f"wlog_{uuid4().hex[:12]}",
+        user_id=user_id,
+        plan_id=plan_id,
+        day_index=day_index,
+        local_date=local_date,
+        status=status,
+        rpe_score=rpe_score,
+        sets_detail=sets_detail,
+    )
+    session.add(row)
+    await session.flush()
+    return row, False
+
+
+async def has_completed_workout_on_date(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> bool:
+    """检查用户指定自然日是否已有已完成的训练打卡记录（防当日练完后计划被二次篡改）。"""
+    stmt = (
+        select(WorkoutLog.id)
+        .where(
+            WorkoutLog.user_id == user_id,
+            WorkoutLog.local_date == local_date,
+            WorkoutLog.status == "completed",
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def get_recent_workout_logs(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    end_date: date,
+    days: int = 14,
+) -> list[WorkoutLog]:
+    """查询截止 end_date 的近 N 天训练打卡日志（按日期与记录时间升序）。"""
+    start_date = end_date - timedelta(days=max(days, 1) - 1)
+    stmt = (
+        select(WorkoutLog)
+        .where(
+            WorkoutLog.user_id == user_id,
+            WorkoutLog.local_date >= start_date,
+            WorkoutLog.local_date <= end_date,
+        )
+        .order_by(WorkoutLog.local_date.asc(), WorkoutLog.recorded_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_recent_diet_logs(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    end_date: date,
+    days: int = 14,
+) -> list[DietLog]:
+    """查询截止 end_date 的近 N 天饮食日志（按日期与记录时间升序）。"""
+    start_date = end_date - timedelta(days=max(days, 1) - 1)
+    stmt = (
+        select(DietLog)
+        .where(
+            DietLog.user_id == user_id,
+            DietLog.local_date >= start_date,
+            DietLog.local_date <= end_date,
+        )
+        .order_by(DietLog.local_date.asc(), DietLog.recorded_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def update_active_plan_with_optimistic_lock(
+    session: AsyncSession,
+    *,
+    plan_id: str,
+    user_id: str,
+    expected_version: int,
+    workout_plan: dict[str, Any] | None = None,
+    diet_plan: dict[str, Any] | None = None,
+    tdee_target: float | None = None,
+) -> int:
+    """基于 plan_version 乐观锁原子更新生效计划，版本不匹配时抛出 409 冲突异常。"""
+    values: dict[str, Any] = {
+        "plan_version": ActivePlan.plan_version + 1,
+        "updated_at": datetime.now(UTC),
+    }
+    if workout_plan is not None:
+        values["workout_plan"] = workout_plan
+    if diet_plan is not None:
+        values["diet_plan"] = diet_plan
+    if tdee_target is not None:
+        values["tdee_target"] = Decimal(str(round(tdee_target, 1)))
+
+    stmt = (
+        update(ActivePlan)
+        .where(
+            ActivePlan.id == plan_id,
+            ActivePlan.user_id == user_id,
+            ActivePlan.plan_version == expected_version,
+        )
+        .values(**values)
+    )
+    res = await session.execute(stmt)
+    if res.rowcount == 0:
+        raise AppException(
+            ErrorCode.PLAN_VERSION_CONFLICT,
+            f"计划版本冲突：期望版本 {expected_version} 已过期，请刷新后重试",
+        )
+    return expected_version + 1
+
+
+async def add_coach_memory(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    category: MemoryCategory,
+    content: str,
+    confidence: ConfidenceLevel = "medium",
+) -> CoachMemory:
+    """沉淀教练长期记忆：同 (user_id, category, content) 命中时自动去重并刷新时间戳。"""
+    cleaned = content.strip()
+    existing_stmt = select(CoachMemory).where(
+        CoachMemory.user_id == user_id,
+        CoachMemory.category == category,
+        CoachMemory.content == cleaned,
+    )
+    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
+    if existing is not None:
+        existing.confidence = confidence
+        existing.updated_at = datetime.now(UTC)
+        await session.flush()
+        return existing
+
+    row = CoachMemory(
+        id=f"mem_{uuid4().hex[:12]}",
+        user_id=user_id,
+        category=category,
+        content=cleaned,
+        confidence=confidence,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def list_coach_memories(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    limit: int = 15,
+) -> list[CoachMemory]:
+    """按更新时间倒序读取用户近期教练长期记忆。"""
+    stmt = (
+        select(CoachMemory)
+        .where(CoachMemory.user_id == user_id)
+        .order_by(CoachMemory.updated_at.desc())
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def list_active_non_sandbox_users(session: AsyncSession) -> list[User]:
+    """列出全部未过期的正式（非沙盒）用户，供主动式心跳批量扫描。"""
+    now = datetime.now(UTC)
+    stmt = (
+        select(User)
+        .where(
+            User.is_sandbox.is_(False),
+            or_(User.expires_at.is_(None), User.expires_at > now),
+        )
+        .order_by(User.created_at.asc())
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())

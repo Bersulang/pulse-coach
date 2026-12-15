@@ -304,3 +304,34 @@ class AsyncJob(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class CoachMemory(Base):
+    """教练长期记忆表（沉淀用户饮食偏好、作息习惯、伤病备注与沟通语气偏好）。"""
+
+    __tablename__ = "coach_memories"
+    __table_args__ = (
+        CheckConstraint(
+            "category IN ('food_preference', 'schedule_habit', "
+            "'injury_note', 'tone_preference', 'general')",
+            name="ck_coach_memories_category",
+        ),
+        CheckConstraint(
+            "confidence IN ('high', 'medium', 'baseline')",
+            name="ck_coach_memories_confidence",
+        ),
+        Index("idx_coach_memories_user_updated", "user_id", text("updated_at DESC")),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[str] = mapped_column(
+        Text, nullable=False, default="medium", server_default=text("'medium'")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
