@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     # PostgreSQL 持久化连接串（SQLAlchemy + psycopg3 异步/同步统一驱动）
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/pulse_coach"
 
+    # Phase 3 飞书渠道长连接与定时任务心跳配置（默认空值确保本地开发与测试零阻断）
+    feishu_app_id: str = ""
+    feishu_app_secret: SecretStr = SecretStr("")
+    feishu_owner_open_id: str = ""
+    feishu_enable_ws: bool = False
+    cron_secret: SecretStr = SecretStr("")
+
     # 指向项目根目录的 .env，与启动目录无关
     model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 

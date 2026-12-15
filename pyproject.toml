@@ -10,6 +10,7 @@ dependencies = [
     "langchain-openai>=1.8.5",
     "langgraph>=1.2.25",
     "langgraph-checkpoint-postgres>=3.2.1",
+    "lark-oapi>=1.9.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic-settings>=2.16.3",
     "python-multipart>=0.0.34",
