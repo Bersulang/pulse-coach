@@ -1,11 +1,14 @@
-# Pulse-Coach 系统架构与工业级设计基线 (v1.3)
+# Pulse-Coach 系统架构与工业级设计基线 (v2.0)
 
 ## 1. 项目定位与核心工程铁律
 
 ### 1.1 项目定位
-- **核心目标**：构建一个开源、循证（Evidence-Based）、事件驱动的 AI 私人健身与营养动态教练系统。
-- **工程导向**：以 **Agent 编排层工程可靠性与架构深度** 为核心竞争力，模拟“队医风控 + 体能教练 + 运动营养师 + 生理监测员”协同团队，基于用户动态生理状态持续调整训练与饮食方案。
-- **分发与体验模式**：开源代码仓库 + 官网 Mock 沙盒体验（内置生理与打卡模拟器，零 API 成本跑通真实编排链路）+ **BYOK（Bring Your Own Key）**（支持前端透传自有 LLM/VLM API Key）。
+- **核心目标**：构建一个开源、循证（Evidence-Based）、事件驱动的 **个人云端主动式 AI 健身与营养教练 Bot**（Personal Proactive Coach Bot）。
+- **工程导向**：以 **Agent 编排层工程可靠性、确定性护栏与主动感知能力** 为核心竞争力，模拟“队医风控 + 体能教练 + 运动营养师 + 生理监测员”协同团队，持续关注用户生理与行为数据，在越界或关键节律节点主动询问与动态调整方案。
+- **分发与零成本体验模式（\$0 自托管优先）**：
+  - **交互入口（Channel-First）**：以 **飞书个人自建机器人（WebSocket 长连接 + 互动卡片 2.0）** 为首发标杆通道（免公网域名、免备案、国内直连、iPhone 系统级推送），抽象统一 `ChannelAdapter` 供开源社区扩展 Telegram / 钉钉等通道；
+  - **数据采集**：iPhone 快捷指令（Shortcuts）直推飞书通道（`#telemetry` 协议，国内零翻墙）或可选独立 Webhook Token 接口；
+  - **零成本云端托管**：`Neon Postgres`（\$0 托管库，永不因闲置彻底停服）+ `Hugging Face Spaces`（\$0 常驻 Docker 容器，原生承载飞书长连接）+ `GitHub Actions Cron`（\$0 主动心跳 + 容器保活）+ **BYOK**（自有模型密钥）。
 
 ### 1.2 六大核心工程铁律
 1. **跨链路安全熔断优先于智能生成**：`SafetyTriageGate` 是覆盖建档、改档与日级反馈的公共确定性医疗风险闸门（PAR-Q+ 红线 + 原文高危词预检 + 显式确认门控）；命中高危特征立即短路拦截并提示就医，严禁强行生成或调整处方。
@@ -33,18 +36,19 @@
 
 | 编号 | 决策主题 | 最终选型 | 放弃方案及原因 |
 | :--- | :--- | :--- | :--- |
-| **ADR-01** | 终端形态与技术栈 | Mobile-First 响应式 Web (`Next.js + React + TypeScript + Tailwind`) + `Python (FastAPI + LangGraph + Pydantic)` + `PostgreSQL (业务 SSOT 表 + 轻量任务队列 + Checkpointer)` | 放弃原生 App 与 Java/Python 双后端架构；放弃引入过重中间件（如 Kafka/RabbitMQ），控制开源部署门槛。 |
-| **ADR-02** | 动作演示与跟练体验 | 开源 `free-exercise-db` 精选库（`exercise_id` 锚定 + 起止双帧切换动图）+ 前端静态 SVG 肌肉热力图 + 浏览器原生 `Web Speech API` 语音口令 + 按需 MCP 视频检索 | 放弃逆向爬取 Keep（强反爬、防盗链签名、版权风险）及 LLM 生成动作 SVG 动画（人体工学极易畸变且偏离主线）。 |
+| **ADR-01** | 终端形态与零成本托管栈 | **Channel-First 飞书机器人（WebSocket 长连接 + 互动卡片 2.0）** + `Python (FastAPI + LangGraph + Pydantic)` + `Neon PostgreSQL`（\$0 SSOT + 轻量队列 + Checkpointer）+ `Hugging Face Spaces Docker`（\$0 常驻容器）+ `GitHub Actions Cron`（\$0 定时心跳） | 放弃原生 iOS App（\$99/年开发者成本）、放弃重型多租户 Web 工作台与纯 Vercel Serverless（冷启动 + 跨境 + Neon 唤醒易撞飞书 3 秒硬超时且国内无域名 `vercel.app` 受阻）。 |
+| **ADR-02** | 动作演示与交互卡片 | 开源 `free-exercise-db` 精选库（`exercise_id` 锚定）+ 飞书原生互动卡片 2.0（计划审批 / 记餐确认 / 恢复度调课按钮 / 周报）+ 按需轻量只读可视化 | 放弃在个人微信强挂非官方 Hook（封号且无交互卡片），放弃重开发移动端跟练播放器。 |
 | **ADR-03** | 循证科学背书机制 | 权威协会共识代码化（ISSN / ACSM / NSCA）+ 精选 30~50 篇 Meta 分析结构化 JSON 内存检索（标签硬过滤 + 轻量 BM25/关键词排序）+ `evidence_id` 锚定防伪校验 | **放弃 `pgvector` 向量检索**：30~50 条元数据不足 50KB，内存检索 `< 1ms` 且 100% 确定性；更关键的是可彻底消除对外部 Embedding API 的依赖，防止 BYOK 模式下（如 DeepSeek/Claude Key 无匹配 Embedding 端点）导致检索链路崩溃。 |
 | **ADR-04** | 三锚定与拍照饮食方案 | 链路一与链路二统一锚定本地 `data/foods.json`（`food_id` + 克重）由纯代码计算热量与宏量；拍照记餐经 VLM 拆解食材与烹饪方式后查表 + 前端 HITL 滑块微调 | 放弃让 LLM/VLM 直接口算热量（数值幻觉严重），彻底统一链路一与链路二的营养计算确定性。 |
-| **ADR-05** | 穿戴设备数据接入 | `iOS 快捷指令` 定时/运动后 Webhook 推送（独立吊销式 Webhook Token 鉴权）+ 历史 `export.xml` 导入 + 前端「生理模拟器（Mock Panel）」 | 放弃商业聚合网关（收费昂贵，不适配开源定位）；Apple HealthKit 无官方 Web API。 |
+| **ADR-05** | 穿戴设备数据接入 | `iOS 快捷指令` 双路径上报：**① 默认经飞书 `#telemetry` 消息直连国内机房（0 域名/0 翻墙，后端长连接秒收）**；**② 可选直连 HTTP Webhook（独立可吊销 SHA-256 Token，宽松清洗空串/0 值）** | 放弃商业聚合网关（收费昂贵）与国内直连海外 `*.hf.space`（受网络阻断影响）。 |
 | **ADR-06** | 多模型路由与 BYOK 安全 | 统一模型工厂 `get_llm(task_type, api_key, base_url, model)`，优先级：`BYOK 入参 > VLM 配置(仅 vision) > 主模型默认配置`；BYOK 强制三元联动校验；默认采用 **Provider 域名白名单**，自部署自定义 Base URL 时在 `httpx` Transport 建连层校 IP 且 `follow_redirects=False`；使用 `SecretStr` 封装并脱敏日志与 PII | 放弃仅在网关做一次性 DNS 校验（无法防 DNS Rebinding 与 302 跳转绕过 SSRF）；放弃仅传 `api_key` 却隐式拼默认 DeepSeek URL 的错误回退。 |
 | **ADR-07** | 数据分级与优雅降级 | 数据按门槛分 Tier 1/2/3；交互按 `UserMode` (`casual`/`standard`/`pro`) 翻译；代谢估算、日级调课（含 14 天基线冷启动）与周级校准（含 EMA 平滑与精细记录门控）均设降级链与 `data_confidence` 门控 | 放弃强制全量专业表单，防止新手与无穿戴设备用户流失，同时避免噪声数据反推导致热量震荡。 |
 | **ADR-08** | 跨链路医疗安全分诊与防注入 | 将确定性 `SafetyTriageGate` 下沉为覆盖建档、改档与日级反馈的公共闸门；结合“原文确定性高危词预检 + 前端显式 `parq_confirmed` 确认 + 受控枚举检测”三道防线，隔离不可信输入并声明非医疗免责边界 | 放弃仅靠 Prompt 软提示，也放弃仅依赖上游 LLM 提取结果做判断（防止 Prompt 注入把高危项抹空绕过下游确定性节点）。 |
 | **ADR-09** | 分布式可靠性、解耦执行与 SSOT | PostgreSQL 业务表为唯一事实来源（SSOT），Checkpointer 仅存会话态（24h TTL）；入口强制幂等键；日历写入强制 `plan_version` 乐观锁；图执行与 SSE 订阅解耦，定时与异步任务基于 PG `FOR UPDATE SKIP LOCKED` 队列；重试耗尽路由至 `SafeFallbackNode` | 放弃依赖 FastAPI `BackgroundTasks`（重启丢任务）、放弃在 SSE 生成器内直接驱动图执行（客户端断流会取消后台编排）。 |
 | **ADR-10** | 受控词表与 DTO 隔离 | 器材、伤病、肌群、医疗红线与**饮食过敏原/忌口**均采用受控词表（Controlled Vocabulary）；严格拆分 `Draft DTO`（供 `with_structured_output`）与 `Domain DTO`（含确定性回填与汇总字段） | 放弃自由文本做硬过滤（中英文/同义词失配），防止过敏原泄露与模型污染回填字段。 |
 | **ADR-11** | SSE 断线恢复与显式 Mock 切面 | 统一 SSE 事件信封 + `GET /threads/{thread_id}/state` 快照恢复；仅当显式 `mock_mode=True` 或 `X-Sandbox-Mode: true` 时在 `llm.py` 注入 `FakeStructuredChatModel`，严禁因缺 Key 静默降级到 Mock | 放弃路由层静态 JSON Mock，也禁止线上配错 Key 时静默返回假数据掩盖故障。 |
-| **ADR-12** | 认证鉴权、防越权与沙盒隔离 | 正式用户采用标准 JWT/Session 鉴权，所有 `thread_id`/`plan_id` 访问强制校验 `owner_user_id == current_user.id`（防 IDOR）；官网匿名沙盒分配临时 `sandbox_session_id` + 严格 IP 限流 + 1h TTL 隔离清理 | 放弃无鉴权直传 `user_id`/`thread_id`（存在严重越权漏洞与匿名写爆数据库风险）。 |
+| **ADR-12** | 认证鉴权、防越权与主动防骚扰 | API 层采用 HMAC Bearer 鉴权 + 防 IDOR；飞书长连接绑定 `owner_open_id`；主动心跳内置 **Quiet Hours（本地 22:30–07:30 免打扰）+ 每日主动上限（≤3 条）+ 24h 同类冷却期**；保留显式沙盒模式供 0 成本测试 | 放弃无约束主动推送（沦为骚扰闹钟）与无鉴权裸接口。 |
+| **ADR-13** | 飞书 3 秒响应铁律与个人长期记忆 | 飞书长连接/回调收到事件或卡片点击后 **50ms 内秒回 ACK + “处理中”占位卡片**，耗时编排丢入后台 `asyncio.Task` 完成后调飞书 API 原地更新卡片；新增轻量 `coach_memories` 表沉淀个人长期偏好 | 放弃同步阻塞回调（超 3 秒触发飞书红字报错与重试风暴）。 |
 
 ---
 
@@ -233,6 +237,7 @@
   - `workout_logs` / `diet_logs` / `biometric_logs`：统一存 `recorded_at (TIMESTAMPTZ, UTC)` + `local_date (DATE)` + 唯一业务幂等约束（如 `diet_logs` 含 `logging_precision ('fine' | 'rough')`）。
   - `event_idempotency_logs`：`idempotency_key (PK)`、`event_type`、`processed_at`、`response_snapshot (JSONB)`。
   - `async_jobs`（轻量任务与定时队列表）：`job_id (PK)`、`job_type`、`payload (JSONB)`、`status ('pending' | 'running' | 'done' | 'failed')`、`run_after (TIMESTAMPTZ)`、`locked_at`，消费者使用 `SELECT ... FOR UPDATE SKIP LOCKED` 抢占执行，支持多副本水平扩展与重启零丢失。
+  - `coach_memories`（个人长期偏好记忆表）：`id (PK)`、`user_id (FK)`、`category`（`food_preference` / `schedule_habit` / `injury_note` / `tone_preference`）、`content`、`confidence`、`updated_at`，持续沉淀非结构化个人习惯并按需注入对话上下文。
 - **Checkpointer TTL**：LangGraph Checkpointer 仅存进行中的会话态；HITL 挂起超过 **24 小时** 未确认自动标记过期，定时任务清理释放空间。
 - **事件幂等键规范**：
   - 穿戴同步：`biometric:{user_id}:{local_date}:{source}`（同日重复推送走 Upsert，仅指标变动超阈值才重新评估）。
