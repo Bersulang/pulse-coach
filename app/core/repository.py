@@ -1,16 +1,26 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.exceptions import AppException, ErrorCode
-from app.core.models import ActivePlan, ThreadRun, User, UserProfileModel
-from app.schemas.fitness import UserProfile
+from app.core.models import (
+    ActivePlan,
+    DietLog,
+    EventIdempotencyLog,
+    ThreadRun,
+    User,
+    UserProfileModel,
+)
+from app.schemas.diet import LoggingPrecision, MealFoodEstimate
+from app.schemas.fitness import MealType, UserProfile
 
+_DEFAULT_TIMEZONE = "Asia/Shanghai"
 _USER_THREAD_TTL = timedelta(hours=24)
 _SANDBOX_TTL = timedelta(hours=1)
 
@@ -180,3 +190,103 @@ async def get_active_plan(session: AsyncSession, user_id: str) -> ActivePlan | N
     )
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
+
+
+def resolve_local_date(timezone_name: str, override_date: date | None = None) -> date:
+    """按用户 IANA 时区解析当日自然日，非法时区自动回退至 Asia/Shanghai。"""
+    if override_date is not None:
+        return override_date
+
+    tz_key = (timezone_name or "").strip() or _DEFAULT_TIMEZONE
+    try:
+        tz = ZoneInfo(tz_key)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        tz = ZoneInfo(_DEFAULT_TIMEZONE)
+    return datetime.now(UTC).astimezone(tz).date()
+
+
+async def get_user_profile(session: AsyncSession, user_id: str) -> UserProfile | None:
+    """按主键读取用户画像并反序列化为 UserProfile。"""
+    row = await session.get(UserProfileModel, user_id)
+    if row is None:
+        return None
+    return UserProfile.model_validate(row.profile_json)
+
+
+async def get_idempotent_response(
+    session: AsyncSession,
+    idempotency_key: str,
+) -> dict[str, Any] | None:
+    """查询全局幂等防重表，命中时返回已保存的响应快照。"""
+    row = await session.get(EventIdempotencyLog, idempotency_key)
+    if row is None:
+        return None
+    return row.response_snapshot
+
+
+async def save_idempotent_response(
+    session: AsyncSession,
+    *,
+    idempotency_key: str,
+    event_type: str,
+    snapshot: dict[str, Any],
+) -> None:
+    """幂等写入事件响应快照，重复主键冲突时静默忽略。"""
+    stmt = (
+        pg_insert(EventIdempotencyLog)
+        .values(
+            idempotency_key=idempotency_key,
+            event_type=event_type,
+            response_snapshot=snapshot,
+        )
+        .on_conflict_do_nothing(index_elements=[EventIdempotencyLog.idempotency_key])
+    )
+    await session.execute(stmt)
+
+
+async def insert_diet_log(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+    meal_type: MealType,
+    logging_precision: LoggingPrecision,
+    calories: float,
+    protein_g: float,
+    carbs_g: float,
+    fat_g: float,
+    items: list[MealFoodEstimate],
+    client_request_id: str,
+) -> DietLog:
+    """新增单条饮食入账日志并 flush 返回持久化实体。"""
+    log = DietLog(
+        id=f"dlog_{uuid4().hex[:12]}",
+        user_id=user_id,
+        local_date=local_date,
+        meal_type=meal_type,
+        logging_precision=logging_precision,
+        calories=Decimal(str(round(calories, 1))),
+        protein_g=Decimal(str(round(protein_g, 1))),
+        carbs_g=Decimal(str(round(carbs_g, 1))),
+        fat_g=Decimal(str(round(fat_g, 1))),
+        foods_json=[item.model_dump(mode="json") for item in items],
+        client_request_id=client_request_id,
+    )
+    session.add(log)
+    await session.flush()
+    return log
+
+
+async def get_daily_diet_logs(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> list[DietLog]:
+    """按记录时间升序查询用户指定自然日的全部饮食日志。"""
+    stmt = (
+        select(DietLog)
+        .where(DietLog.user_id == user_id, DietLog.local_date == local_date)
+        .order_by(DietLog.recorded_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
