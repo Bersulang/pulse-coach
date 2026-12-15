@@ -32,6 +32,7 @@ class PlanGenerationState(BaseModel):
     # 入口标识与多轮对话历史
     user_id: str
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
+    revision_feedback: str | None = None
 
     # 阶段 1：建档画像与跨链路安全熔断状态
     user_profile: UserProfile | None = None

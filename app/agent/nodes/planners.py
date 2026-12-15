@@ -18,7 +18,9 @@ _WORKOUT_SYSTEM_PROMPT = """你是 Pulse-Coach 运动科学体能教练（Workou
 3. 每周训练天数必须严格等于 days_per_week，day_index 取 1~7 且不重复。
 4. 每个动作的 rest_seconds 必须 ≥ min_rest_seconds；次数型动作只填 reps_min/reps_max，
    计时型动作（如平板支撑、静蹲、快走）只填 duration_seconds，严禁混填。
-5. 若存在上次校验反馈（prior_errors），必须逐条精准修正。"""
+5. 若存在上次校验反馈（prior_errors），必须逐条精准修正。
+6. 若存在用户调整意见（revision_feedback），
+   必须在遵守安全动作池与策略约束的前提下响应用户偏好。"""
 
 _DIET_SYSTEM_PROMPT = """你是 Pulse-Coach 运动营养师（DietitianAgent）。
 请严格基于给定【匿名化用户特征】、【每日目标热量与宏量】与【安全食材白名单】生成一日饮食草案：
@@ -27,7 +29,9 @@ _DIET_SYSTEM_PROMPT = """你是 Pulse-Coach 运动营养师（DietitianAgent）�
 3. 请结合白名单中各食材的每 100g 热量与蛋白质密度，使全天汇总热量落在 tdee_target ±5% 内，
    且全天蛋白质 ≥ 目标蛋白质的 90%。
 4. 只能从 evidence_context 中引用 evidence_id，严禁杜撰论文。
-5. 若存在上次校验反馈（prior_errors），必须逐条精准修正。"""
+5. 若存在上次校验反馈（prior_errors），必须逐条精准修正。
+6. 若存在用户调整意见（revision_feedback），
+   必须在遵守过敏原白名单与热量/蛋白目标的前提下响应用户偏好。"""
 
 
 def _anonymized_profile_payload(profile: UserProfile) -> dict[str, Any]:
@@ -76,6 +80,7 @@ async def workout_planner_node(
             for e in state.evidence_context
         ],
         "prior_errors": _filter_issues(state.validation_errors, "workout"),
+        "revision_feedback": state.revision_feedback,
     }
 
     llm = get_node_llm(config, task_type="text", temperature=0.2)
@@ -123,6 +128,7 @@ async def dietitian_node(
             for e in state.evidence_context
         ],
         "prior_errors": _filter_issues(state.validation_errors, "diet"),
+        "revision_feedback": state.revision_feedback,
     }
 
     llm = get_node_llm(config, task_type="text", temperature=0.2)

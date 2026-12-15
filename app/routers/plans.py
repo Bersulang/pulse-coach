@@ -8,11 +8,15 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
-from langgraph.types import Command
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graphs import build_plan_generation_graph
+from app.agent.plan_session import (
+    approve_plan_session,
+    build_plan_graph_config,
+    run_plan_session,
+)
 from app.common.exceptions import AppException, ErrorCode
 from app.common.security import (
     ByokCredentials,
@@ -21,9 +25,8 @@ from app.common.security import (
     parse_byok_headers,
     resolve_principal,
 )
-from app.core.database import AsyncSessionLocal, get_db_session
+from app.core.database import get_db_session
 from app.core.repository import (
-    activate_approved_plan,
     get_active_plan,
     get_or_create_thread_run,
     get_thread_run,
@@ -76,7 +79,13 @@ class ThreadStateResponse(BaseModel):
 
     thread_id: str
     status: Literal[
-        "running", "needs_input", "safety_blocked", "awaiting_approval", "completed", "expired"
+        "running",
+        "needs_input",
+        "safety_blocked",
+        "awaiting_approval",
+        "completed",
+        "expired",
+        "failed",
     ]
     plan_version: int
     is_fallback: bool = False
@@ -141,27 +150,60 @@ async def _publish(
         channel.condition.notify_all()
 
 
-def _build_graph_config(
-    thread_id: str,
-    principal: RequestPrincipal,
-    byok: ByokCredentials,
-) -> dict[str, Any]:
-    configurable: dict[str, Any] = {
-        "thread_id": thread_id,
-        # 匿名沙盒强制走 Mock 切面，防止消耗服务端真实 LLM 额度
-        "use_mock": principal.is_sandbox,
-    }
-    if not principal.is_sandbox and byok.api_key is not None:
-        configurable["byok_api_key"] = byok.api_key.get_secret_value()
-        configurable["byok_base_url"] = byok.base_url
-        configurable["byok_model"] = byok.model
-    return {"configurable": configurable}
+class _SsePlanProgressSink:
+    """将 PlanProgressSink 桥接到内存 SSE 广播通道，保持 HTTP SSE 事件契约不变。"""
 
+    def __init__(self, channel: _LiveStreamChannel) -> None:
+        self._channel = channel
 
-async def _persist_terminal_status(thread_id: str, status: str) -> None:
-    async with AsyncSessionLocal() as session:
-        await update_thread_run_status(session, thread_id, status)
-        await session.commit()
+    async def on_node_start(self, node: str) -> None:
+        return None
+
+    async def on_node_end(self, node: str, payload: dict[str, Any]) -> None:
+        await _publish(self._channel, "node_end", node, payload)
+
+    async def on_validation_retry(
+        self,
+        node: str,
+        retry_count: int,
+        issues: list[dict[str, Any]],
+    ) -> None:
+        await _publish(
+            self._channel,
+            "validation_retry",
+            node,
+            {"retry_count": retry_count, "issues": issues},
+        )
+
+    async def on_fallback(self, node: str, message: str) -> None:
+        await _publish(self._channel, "fallback", node, {"message": message})
+
+    async def on_safety_blocked(self, node: str, message: str) -> None:
+        await _publish(self._channel, "safety_blocked", node, {"message": message})
+
+    async def on_hitl_interrupt(self, node: str, payload: dict[str, Any]) -> None:
+        await _publish(
+            self._channel,
+            "hitl_interrupt",
+            node,
+            {"message": str(payload.get("message") or "方案已生成，请核对并确认生效")},
+        )
+
+    async def on_done(self, final_status: str) -> None:
+        await _publish(self._channel, "done", "graph", {"status": final_status})
+
+    async def on_error(
+        self,
+        code: int,
+        message: str,
+        detail: str | None = None,
+    ) -> None:
+        await _publish(
+            self._channel,
+            "error",
+            "graph",
+            {"code": code, "message": message, "detail": detail},
+        )
 
 
 async def _run_graph_detached(
@@ -171,73 +213,14 @@ async def _run_graph_detached(
     graph_config: dict[str, Any],
 ) -> None:
     """在独立后台 Task 中推进 LangGraph：客户端 SSE 断流绝不取消编排执行。"""
-    final_status = "completed"
+    sink = _SsePlanProgressSink(channel)
     try:
-        async for chunk in graph.astream(graph_input, config=graph_config):
-            for node_name, delta in chunk.items():
-                if node_name == "__interrupt__":
-                    final_status = "awaiting_approval"
-                    await _publish(
-                        channel,
-                        "hitl_interrupt",
-                        "hitl_approval",
-                        {"message": "方案已生成，请核对并确认生效"},
-                    )
-                    continue
-
-                if isinstance(delta, dict):
-                    if delta.get("safety_blocked"):
-                        final_status = "safety_blocked"
-                        await _publish(
-                            channel,
-                            "safety_blocked",
-                            node_name,
-                            {"message": delta.get("safety_message") or "触发医疗安全熔断"},
-                        )
-                    elif delta.get("missing_tier1_fields"):
-                        final_status = "needs_input"
-                        await _publish(
-                            channel,
-                            "node_end",
-                            node_name,
-                            {"missing_tier1_fields": delta["missing_tier1_fields"]},
-                        )
-                    elif node_name == "head_coach_validator" and delta.get("validation_errors"):
-                        errs = delta["validation_errors"]
-                        await _publish(
-                            channel,
-                            "validation_retry",
-                            node_name,
-                            {
-                                "retry_count": delta.get("retry_count", 0),
-                                "issues": [e.model_dump() for e in errs],
-                            },
-                        )
-                    elif node_name == "safe_fallback":
-                        await _publish(
-                            channel,
-                            "fallback",
-                            node_name,
-                            {"message": "重试次数耗尽，已切换至确定性安全兜底模板"},
-                        )
-                    else:
-                        await _publish(channel, "node_end", node_name, {"status": "ok"})
-
-        await _persist_terminal_status(channel.thread_id, final_status)
-        await _publish(channel, "done", "graph", {"status": final_status})
-    except AppException as exc:
-        await _publish(
-            channel,
-            "error",
-            "graph",
-            {"code": exc.error.code, "message": exc.error.message, "detail": exc.detail},
-        )
-    except Exception as exc:
-        await _publish(
-            channel,
-            "error",
-            "graph",
-            {"code": ErrorCode.INTERNAL_ERROR.code, "message": str(exc)},
+        await run_plan_session(
+            graph,
+            thread_id=channel.thread_id,
+            graph_input=graph_input,
+            graph_config=graph_config,
+            sink=sink,
         )
     finally:
         async with channel.condition:
@@ -274,7 +257,11 @@ async def generate_plan_stream(
         graph_input["user_profile"] = body.user_profile
 
     graph = _get_graph(request)
-    graph_config = _build_graph_config(thread_id, principal, byok)
+    graph_config = build_plan_graph_config(
+        thread_id,
+        is_sandbox=principal.is_sandbox,
+        byok=byok,
+    )
 
     start_cursor = len(channel.events)
     if not channel.running:
@@ -337,8 +324,16 @@ async def get_thread_state(
     channel = _live_streams.get(thread_id)
     if channel is not None and channel.running:
         status: Literal[
-            "running", "needs_input", "safety_blocked", "awaiting_approval", "completed", "expired"
+            "running",
+            "needs_input",
+            "safety_blocked",
+            "awaiting_approval",
+            "completed",
+            "expired",
+            "failed",
         ] = "running"
+    elif run_row.status == "failed":
+        status = "failed"
     elif values.get("safety_blocked"):
         status = "safety_blocked"
     elif snapshot.next and "hitl_approval" in snapshot.next:
@@ -375,42 +370,25 @@ async def approve_plan(
         raise AppException(ErrorCode.VALIDATION_ERROR, f"未找到会话 {thread_id}")
     assert_resource_owner(run_row.owner_user_id, principal)
 
-    if body.expected_version != run_row.plan_version:
-        raise AppException(
-            ErrorCode.PLAN_VERSION_CONFLICT,
-            f"版本冲突：期望 {body.expected_version}，当前 {run_row.plan_version}",
-        )
-
     graph = _get_graph(request)
-    cfg = {"configurable": {"thread_id": thread_id, "use_mock": principal.is_sandbox}}
-    snapshot = await graph.aget_state(cfg)
-    if not snapshot.next or "hitl_approval" not in snapshot.next:
-        raise AppException(ErrorCode.VALIDATION_ERROR, "当前会话不处于待审批挂起状态")
-
-    result = await graph.ainvoke(
-        Command(resume={"approved": body.approved, "feedback": body.feedback}),
-        config=cfg,
-    )
-
-    new_version, active_plan = await activate_approved_plan(
+    result = await approve_plan_session(
         session,
+        graph,
         thread_id=thread_id,
         user_id=principal.user_id,
+        is_sandbox=principal.is_sandbox,
         expected_version=body.expected_version,
         approved=body.approved,
-        state_values=result,
+        feedback=body.feedback,
     )
-    await session.commit()
-
-    last_msg = result["messages"][-1].content if result.get("messages") else "处理完成"
     return PlanApproveResponse(
-        thread_id=thread_id,
-        plan_id=active_plan.id if active_plan else None,
-        approved=body.approved,
-        plan_version=new_version,
-        workout_plan=result.get("workout_plan"),
-        diet_plan=result.get("diet_plan"),
-        message=str(last_msg),
+        thread_id=result.thread_id,
+        plan_id=result.plan_id,
+        approved=result.approved,
+        plan_version=result.plan_version,
+        workout_plan=result.workout_plan,
+        diet_plan=result.diet_plan,
+        message=result.message,
     )
 
 

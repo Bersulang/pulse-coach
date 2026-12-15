@@ -19,6 +19,7 @@ class CoachCard(BaseModel):
     theme: Literal["blue", "green", "orange", "red"] = "blue"
     markdown_body: str
     actions: list[QuickAction] = Field(default_factory=list)
+    body_elements: list[dict[str, Any]] | None = None
 
 
 class ChannelAdapter(Protocol):

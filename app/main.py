@@ -26,6 +26,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 app_id=settings.feishu_app_id,
                 app_secret=feishu_secret,
                 owner_open_id=settings.feishu_owner_open_id,
+                plan_graph=app.state.plan_graph,
             )
             app.state.feishu_adapter = adapter
             app.state.feishu_ws_thread = start_feishu_ws_thread(

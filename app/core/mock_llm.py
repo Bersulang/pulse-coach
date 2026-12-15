@@ -93,6 +93,7 @@ def _build_mock_workout_draft(
     profile: dict[str, Any] = payload.get("profile", {})
     policy: dict[str, Any] = payload.get("goal_policy", {})
     prior_errors: list[dict[str, Any]] = payload.get("prior_errors", [])
+    revision_feedback = str(payload.get("revision_feedback") or "").strip()
 
     days = int(profile.get("days_per_week") or 3)
     min_rest = int(policy.get("min_rest_seconds") or 60)
@@ -137,8 +138,12 @@ def _build_mock_workout_draft(
             )
         )
 
+    summary = "沙盒确定性生成的周训练草案，严格锚定安全动作池与目标策略。"
+    if revision_feedback:
+        summary = f"{summary}（已结合调整意见：{revision_feedback}）"
+
     return WorkoutPlanDraft(
-        summary="沙盒确定性生成的周训练草案，严格锚定安全动作池与目标策略。",
+        summary=summary,
         weekly_schedule=schedule,
         evidence_ids=ev_ids,
     )
@@ -150,6 +155,8 @@ def _build_mock_diet_draft(payload: dict[str, Any]) -> DietPlanDraft:
     tdee_target = float(payload.get("tdee_target") or 1800.0)
     macro_targets: dict[str, Any] = payload.get("macro_targets", {})
     target_protein = float(macro_targets.get("protein_g") or 120.0)
+    revision_feedback = str(payload.get("revision_feedback") or "").strip()
+    prep_suffix = f"（{revision_feedback[:16]}）" if revision_feedback else ""
 
     def _pick(cat: str, high_pro: bool = False) -> dict[str, Any] | None:
         matched = [f for f in foods if f.get("category") == cat]
@@ -187,7 +194,9 @@ def _build_mock_diet_draft(payload: dict[str, Any]) -> DietPlanDraft:
     for meal_type, ratio in (("breakfast", 0.25), ("lunch", 0.40), ("dinner", 0.35)):
         items = [
             MealFoodDraft(
-                food_id=pro_food["food_id"], grams=round(pro_g * ratio, 1), prep_note="清烹"
+                food_id=pro_food["food_id"],
+                grams=round(pro_g * ratio, 1),
+                prep_note=f"清烹{prep_suffix}",
             ),
             MealFoodDraft(
                 food_id=carb_food["food_id"], grams=round(carb_g * ratio, 1), prep_note="计量"

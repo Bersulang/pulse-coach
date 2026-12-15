@@ -3,20 +3,56 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any
 
+from app.agent.graphs import build_plan_generation_graph
 from app.agent.orchestrator import CoachReply, handle_coach_message
+from app.agent.plan_session import (
+    approve_plan_session,
+    build_plan_graph_config,
+    run_plan_session,
+)
 from app.channels.base import CoachCard, QuickAction
+from app.channels.feishu_onboarding import (
+    MAX_REVISION_ROUNDS,
+    build_meal_guide_card,
+    build_menu_placeholder_card,
+    build_onboarding_form_card,
+    build_parq_card,
+    build_plan_approved_card,
+    build_plan_failed_card,
+    build_plan_preview_card,
+    build_plan_progress_card,
+    build_today_workout_card,
+    is_explicit_rebuild_text,
+    parse_onboarding_form,
+    parse_parq_form,
+)
 from app.core.database import AsyncSessionLocal
 from app.core.diet_service import confirm_meal_service
 from app.core.repository import (
     claim_idempotency_key,
+    ensure_user,
+    get_active_plan,
     get_idempotent_response,
+    get_or_create_thread_run,
+    get_thread_run,
+    get_user_profile,
+    resolve_local_date,
     save_idempotent_response,
+    update_thread_run_status,
+    upsert_idempotent_response,
+    upsert_user_profile,
 )
 from app.schemas.diet import MealConfirmRequest, MealEstimatePreview
+from app.schemas.fitness import DietPlan, UserProfile, WorkoutPlan
+from app.tools.safety import evaluate_safety_triage
 
 logger = logging.getLogger(__name__)
+
+# 飞书官方表情枚举（用于图片消息瞬时 ACK 反馈，取代占位卡片）
+FEISHU_IMAGE_ACK_EMOJI = "EYES"
 
 _FEISHU_MENTION_RE = re.compile(r"@(?:_user_\d+|_all)\s*")
 
@@ -24,6 +60,18 @@ _READINESS_ACTION_LABELS: dict[str, str] = {
     "readiness_keep_plan": "照常练",
     "readiness_accept_deload": "接受降载",
     "readiness_active_recovery": "改主动恢复",
+}
+
+_STAGE_LABELS: dict[str, str] = {
+    "intake": "档案校验",
+    "safety_triage": "安全检查",
+    "strategy_and_tools": "策略与工具",
+    "parallel_planners": "双专家并行",
+    "workout_planner": "体能专家制定",
+    "dietitian": "营养专家制定",
+    "head_coach_validator": "主教练审核",
+    "safe_fallback": "安全兜底",
+    "hydration": "方案精算汇总",
 }
 
 
@@ -46,26 +94,29 @@ def extract_text_from_feishu_content(raw_content: str) -> str:
 
 def render_feishu_card(card: CoachCard) -> dict[str, Any]:
     """将通用 CoachCard 渲染为合法的飞书 Card JSON 2.0 载荷（纯函数，零网络依赖）。"""
-    elements: list[dict[str, Any]] = [
-        {
-            "tag": "markdown",
-            "content": card.markdown_body,
-        }
-    ]
-    for action in card.actions:
-        elements.append(
+    if card.body_elements is not None:
+        elements: list[dict[str, Any]] = list(card.body_elements)
+    else:
+        elements = [
             {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": action.label},
-                "type": action.style,
-                "behaviors": [
-                    {
-                        "type": "callback",
-                        "value": {"action_id": action.action_id, **action.payload},
-                    }
-                ],
+                "tag": "markdown",
+                "content": card.markdown_body,
             }
-        )
+        ]
+        for action in card.actions:
+            elements.append(
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": action.label},
+                    "type": action.style,
+                    "behaviors": [
+                        {
+                            "type": "callback",
+                            "value": {"action_id": action.action_id, **action.payload},
+                        }
+                    ],
+                }
+            )
 
     return {
         "schema": "2.0",
@@ -247,6 +298,194 @@ def build_proactive_card(event_type: str, message: str) -> CoachCard:
     )
 
 
+class _FeishuPlanProgressSink:
+    """将 PlanProgressSink 映射为飞书进度卡片原地 Patch（≥1s 节流，终态立即刷新）。"""
+
+    def __init__(
+        self,
+        adapter: "FeishuChannelAdapter",
+        *,
+        open_id: str,
+        thread_id: str,
+        progress_card_id: str,
+        profile_dump: dict[str, Any],
+        revision_count: int,
+        revision_feedback: str | None,
+        min_interval_seconds: float = 1.0,
+    ) -> None:
+        self._adapter = adapter
+        self._open_id = open_id
+        self._thread_id = thread_id
+        self._progress_card_id = progress_card_id
+        self._profile_dump = profile_dump
+        self._revision_count = revision_count
+        self._revision_feedback = revision_feedback
+        self._min_interval_seconds = min_interval_seconds
+        self._last_update_at = 0.0
+        self._completed: list[str] = []
+
+    async def _maybe_patch_progress(
+        self,
+        stage_label: str,
+        *,
+        note: str | None = None,
+    ) -> None:
+        now = time.monotonic()
+        if self._last_update_at > 0 and (now - self._last_update_at) < self._min_interval_seconds:
+            return
+        self._last_update_at = now
+        card = build_plan_progress_card(
+            stage_label,
+            completed_stages=list(self._completed),
+            note=note,
+        )
+        await self._adapter._safe_update_card(self._progress_card_id, card)
+
+    async def on_node_start(self, node: str) -> None:
+        label = _STAGE_LABELS.get(node, node)
+        await self._maybe_patch_progress(label)
+
+    async def on_node_end(self, node: str, payload: dict[str, Any]) -> None:
+        label = _STAGE_LABELS.get(node, node)
+        if label not in self._completed:
+            self._completed.append(label)
+        await self._maybe_patch_progress(label)
+
+    async def on_validation_retry(
+        self,
+        node: str,
+        retry_count: int,
+        issues: list[dict[str, Any]],
+    ) -> None:
+        await self._maybe_patch_progress(
+            "主教练审核 / 定向重试",
+            note=f"发现 {len(issues)} 项约束待优化，正在第 {retry_count} 次定向自愈...",
+        )
+
+    async def on_fallback(self, node: str, message: str) -> None:
+        if "安全兜底" not in self._completed:
+            self._completed.append("安全兜底")
+        await self._maybe_patch_progress("安全兜底", note=message)
+
+    async def on_safety_blocked(self, node: str, message: str) -> None:
+        async with AsyncSessionLocal() as session:
+            draft = (
+                await get_idempotent_response(session, f"feishu_onboarding_draft:{self._open_id}")
+                or {}
+            )
+            draft["stage"] = "safety_blocked"
+            draft["safety_message"] = message
+            await upsert_idempotent_response(
+                session,
+                idempotency_key=f"feishu_onboarding_draft:{self._open_id}",
+                event_type="feishu_onboarding_draft",
+                snapshot=draft,
+            )
+            await session.commit()
+        card = CoachCard(title="医疗安全风险提示", theme="red", markdown_body=message)
+        await self._adapter._safe_update_card(self._progress_card_id, card)
+
+    async def on_hitl_interrupt(self, node: str, payload: dict[str, Any]) -> None:
+        raw_workout = payload.get("workout_plan")
+        raw_diet = payload.get("diet_plan")
+        policy_warnings = list(payload.get("policy_warnings") or [])
+        is_fallback = bool(payload.get("is_fallback", False))
+
+        workout_plan = WorkoutPlan.model_validate(raw_workout) if raw_workout else None
+        diet_plan = DietPlan.model_validate(raw_diet) if raw_diet else None
+        if workout_plan is None or diet_plan is None:
+            graph = self._adapter._get_plan_graph()
+            snap = await graph.aget_state({"configurable": {"thread_id": self._thread_id}})
+            vals: dict[str, Any] = snap.values or {}
+            workout_plan = workout_plan or vals.get("workout_plan")
+            diet_plan = diet_plan or vals.get("diet_plan")
+            if not policy_warnings:
+                policy_warnings = list(vals.get("policy_warnings") or [])
+            is_fallback = bool(vals.get("is_fallback", is_fallback))
+
+        preview_meta: dict[str, Any] = {
+            "thread_id": self._thread_id,
+            "open_id": self._open_id,
+            "profile": self._profile_dump,
+            "revision_count": self._revision_count,
+            "revision_feedback": self._revision_feedback,
+            "is_fallback": is_fallback,
+            "policy_warnings": policy_warnings,
+            "workout_plan": workout_plan.model_dump(mode="json") if workout_plan else None,
+            "diet_plan": diet_plan.model_dump(mode="json") if diet_plan else None,
+        }
+        async with AsyncSessionLocal() as session:
+            await upsert_idempotent_response(
+                session,
+                idempotency_key=f"feishu_plan_preview:{self._progress_card_id}",
+                event_type="feishu_plan_preview",
+                snapshot=preview_meta,
+            )
+            draft = (
+                await get_idempotent_response(session, f"feishu_onboarding_draft:{self._open_id}")
+                or {}
+            )
+            draft["stage"] = "awaiting_approval"
+            draft["latest_thread_id"] = self._thread_id
+            draft["latest_preview_message_id"] = self._progress_card_id
+            await upsert_idempotent_response(
+                session,
+                idempotency_key=f"feishu_onboarding_draft:{self._open_id}",
+                event_type="feishu_onboarding_draft",
+                snapshot=draft,
+            )
+            await session.commit()
+
+        preview_card = build_plan_preview_card(
+            workout_plan=workout_plan,
+            diet_plan=diet_plan,
+            policy_warnings=policy_warnings,
+            is_fallback=is_fallback,
+            revision_round=self._revision_count,
+        )
+        await self._adapter._safe_update_card(self._progress_card_id, preview_card)
+
+    async def on_done(self, final_status: str) -> None:
+        return None
+
+    async def on_error(
+        self,
+        code: int,
+        message: str,
+        detail: str | None = None,
+    ) -> None:
+        retry_meta: dict[str, Any] = {
+            "thread_id": self._thread_id,
+            "open_id": self._open_id,
+            "profile": self._profile_dump,
+            "revision_count": self._revision_count,
+            "revision_feedback": self._revision_feedback,
+        }
+        async with AsyncSessionLocal() as session:
+            await upsert_idempotent_response(
+                session,
+                idempotency_key=f"feishu_plan_preview:{self._progress_card_id}",
+                event_type="feishu_plan_preview",
+                snapshot=retry_meta,
+            )
+            draft = (
+                await get_idempotent_response(session, f"feishu_onboarding_draft:{self._open_id}")
+                or {}
+            )
+            draft["stage"] = "failed"
+            draft["latest_thread_id"] = self._thread_id
+            await upsert_idempotent_response(
+                session,
+                idempotency_key=f"feishu_onboarding_draft:{self._open_id}",
+                event_type="feishu_onboarding_draft",
+                snapshot=draft,
+            )
+            await session.commit()
+
+        failed_card = build_plan_failed_card(message)
+        await self._adapter._safe_update_card(self._progress_card_id, failed_card)
+
+
 class FeishuChannelAdapter:
     """飞书渠道适配器：全异步封装 lark-oapi 同步 SDK，遵循 3 秒瞬时 ACK 铁律。"""
 
@@ -257,6 +496,7 @@ class FeishuChannelAdapter:
         *,
         owner_open_id: str = "",
         is_sandbox: bool = False,
+        plan_graph: Any | None = None,
     ) -> None:
         import lark_oapi as lark
 
@@ -264,6 +504,8 @@ class FeishuChannelAdapter:
         self._app_secret = app_secret
         self.owner_open_id = owner_open_id
         self.is_sandbox = is_sandbox
+        self._plan_graph = plan_graph
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._client = (
             lark.Client.builder()
             .app_id(app_id)
@@ -271,6 +513,40 @@ class FeishuChannelAdapter:
             .log_level(lark.LogLevel.WARNING)
             .build()
         )
+
+    def _get_plan_graph(self) -> Any:
+        graph = getattr(self, "_plan_graph", None)
+        if graph is None:
+            graph = build_plan_generation_graph()
+            self._plan_graph = graph
+        return graph
+
+    def _track_background_task(self, coro: Any, *, context: str) -> asyncio.Task[Any]:
+        tasks: set[asyncio.Task[Any]] = getattr(self, "_background_tasks", set())
+        self._background_tasks = tasks
+        task = asyncio.create_task(coro)
+        tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task[Any]) -> None:
+            tasks.discard(done_task)
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                logger.error(
+                    "飞书后台任务异常（%s）",
+                    context,
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+
+        task.add_done_callback(_on_done)
+        return task
+
+    async def wait_for_background_tasks(self) -> None:
+        """等待当前适配器已派发的后台规划任务全部完成（便于测试确定性断言）。"""
+        tasks = list(getattr(self, "_background_tasks", set()))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _send_message_sync(
         self,
@@ -366,6 +642,52 @@ class FeishuChannelAdapter:
         content = json.dumps(render_feishu_card(card), ensure_ascii=False)
         return await asyncio.to_thread(self._patch_card_sync, message_id, content)
 
+    def _add_reaction_sync(self, message_id: str, emoji_type: str) -> bool:
+        from lark_oapi.api.im.v1 import (
+            CreateMessageReactionRequest,
+            CreateMessageReactionRequestBody,
+            Emoji,
+        )
+
+        request = (
+            CreateMessageReactionRequest.builder()
+            .message_id(message_id)
+            .request_body(
+                CreateMessageReactionRequestBody.builder()
+                .reaction_type(Emoji.builder().emoji_type(emoji_type).build())
+                .build()
+            )
+            .build()
+        )
+        response = self._client.im.v1.message_reaction.create(request)
+        if not response.success():
+            logger.warning(
+                "飞书添加表情回复失败: message_id=%s emoji=%s code=%s msg=%s",
+                message_id,
+                emoji_type,
+                response.code,
+                response.msg,
+            )
+            return False
+        return True
+
+    async def add_message_reaction(
+        self,
+        message_id: str,
+        emoji_type: str = FEISHU_IMAGE_ACK_EMOJI,
+    ) -> bool:
+        """给原消息添加表情回复表示收到（失败静默记录，不得影响主流程）。"""
+        try:
+            return await asyncio.to_thread(self._add_reaction_sync, message_id, emoji_type)
+        except Exception:
+            logger.warning(
+                "飞书添加表情回复异常（已降级忽略）: message_id=%s emoji=%s",
+                message_id,
+                emoji_type,
+                exc_info=True,
+            )
+            return False
+
     async def download_image_resource(self, message_id: str, image_key: str) -> bytes | None:
         return await asyncio.to_thread(self._download_image_sync, message_id, image_key)
 
@@ -380,6 +702,101 @@ class FeishuChannelAdapter:
             )
             await session.commit()
 
+    async def _resolve_onboarding_prefill(
+        self,
+        open_id: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        """从已有建档草稿或数据库画像提取表单预填值。"""
+        async with AsyncSessionLocal() as session:
+            draft = await get_idempotent_response(session, f"feishu_onboarding_draft:{open_id}")
+            if isinstance(draft, dict):
+                if isinstance(draft.get("profile_patch"), dict) and draft["profile_patch"]:
+                    return dict(draft["profile_patch"])
+                if isinstance(draft.get("form_values"), dict) and draft["form_values"]:
+                    return dict(draft["form_values"])
+            profile = await get_user_profile(session, user_id)
+            if profile is not None:
+                return profile.model_dump(exclude_none=True)
+        return {}
+
+    async def _launch_plan_generation(
+        self,
+        *,
+        open_id: str,
+        profile: UserProfile,
+        progress_card_id: str,
+        revision_count: int = 0,
+        revision_feedback: str | None = None,
+    ) -> str:
+        """分配确定性 thread_id、写入 running 会话并在后台 Task 中驱动 PlanGenerationGraph。"""
+        user_id = f"feishu_{open_id}"
+        profile_dump = profile.model_dump(mode="json")
+
+        async with AsyncSessionLocal() as session:
+            draft = await get_idempotent_response(session, f"feishu_onboarding_draft:{open_id}")
+            draft_data: dict[str, Any] = dict(draft) if isinstance(draft, dict) else {}
+            next_seq = int(draft_data.get("thread_seq", 0)) + 1
+            thread_id = f"thr_feishu_{open_id}_{next_seq}"
+
+            await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+            await upsert_user_profile(session, user_id, profile)
+            await get_or_create_thread_run(
+                session,
+                thread_id=thread_id,
+                owner_user_id=user_id,
+                is_sandbox=self.is_sandbox,
+            )
+            await update_thread_run_status(session, thread_id, "running")
+
+            draft_data.update(
+                {
+                    "stage": "generating",
+                    "thread_seq": next_seq,
+                    "latest_thread_id": thread_id,
+                    "profile": profile_dump,
+                    "profile_patch": profile.model_dump(exclude_none=True),
+                    "revision_count": revision_count,
+                    "last_revision_feedback": revision_feedback,
+                    "pending_thread_id": None,
+                }
+            )
+            await upsert_idempotent_response(
+                session,
+                idempotency_key=f"feishu_onboarding_draft:{open_id}",
+                event_type="feishu_onboarding_draft",
+                snapshot=draft_data,
+            )
+            await session.commit()
+
+        graph = self._get_plan_graph()
+        graph_input: dict[str, Any] = {
+            "user_id": user_id,
+            "user_profile": profile,
+            "revision_feedback": revision_feedback,
+        }
+        graph_config = build_plan_graph_config(thread_id, is_sandbox=self.is_sandbox)
+        sink = _FeishuPlanProgressSink(
+            self,
+            open_id=open_id,
+            thread_id=thread_id,
+            progress_card_id=progress_card_id,
+            profile_dump=profile_dump,
+            revision_count=revision_count,
+            revision_feedback=revision_feedback,
+        )
+        self._track_background_task(
+            run_plan_session(
+                graph,
+                thread_id=thread_id,
+                graph_input=graph_input,
+                graph_config=graph_config,
+                sink=sink,
+            ),
+            context=f"plan_gen:{thread_id}",
+        )
+        return thread_id
+
     async def handle_feishu_message_async(
         self,
         open_id: str,
@@ -387,7 +804,7 @@ class FeishuChannelAdapter:
         text: str,
         image_key: str | None = None,
     ) -> CoachReply | None:
-        """遵循 ADR-13 3 秒瞬时 ACK 铁律：去重 → 发占位卡 → 异步路由 → 缓存预览并 Patch 原卡。"""
+        """遵循 ADR-13 3 秒瞬时 ACK 铁律：去重 → 表情/占位卡 → 建档/调整/教练路由。"""
         if not is_allowed_feishu_sender(open_id, self.owner_open_id):
             logger.info("忽略非主人白名单飞书消息: open_id=%s", open_id)
             return None
@@ -404,8 +821,70 @@ class FeishuChannelAdapter:
             logger.info("跳过重复飞书消息: message_id=%s", message_id)
             return None
 
-        placeholder_id = await self.send_card(open_id, build_processing_card())
+        user_id = f"feishu_{open_id}"
+
+        # 图片消息：用表情回复取代占位卡片（失败不影响主流程），完成后发送新卡片
+        if image_key:
+            try:
+                await self.add_message_reaction(message_id, FEISHU_IMAGE_ACK_EMOJI)
+            except Exception:
+                logger.warning(
+                    "图片表情回复异常（已忽略）: message_id=%s",
+                    message_id,
+                    exc_info=True,
+                )
+            placeholder_id: str | None = None
+        else:
+            placeholder_id = await self.send_card(open_id, build_processing_card())
+
         try:
+            # 1. 文字消息前置路由：待调整意见 / 显式建档触发
+            if not image_key:
+                async with AsyncSessionLocal() as session:
+                    draft = await get_idempotent_response(
+                        session, f"feishu_onboarding_draft:{open_id}"
+                    )
+                    active_plan = await get_active_plan(session, user_id)
+
+                if isinstance(draft, dict) and draft.get("stage") == "awaiting_revision":
+                    return await self._handle_revision_message(
+                        open_id=open_id,
+                        text=text,
+                        draft=draft,
+                        placeholder_id=placeholder_id,
+                    )
+
+                if is_explicit_rebuild_text(text):
+                    triage = evaluate_safety_triage(raw_text=text)
+                    if triage.blocked:
+                        reply = CoachReply(intent="safety_blocked", text=triage.message or "")
+                        final_card = build_coach_reply_card(reply)
+                    else:
+                        prefill = await self._resolve_onboarding_prefill(open_id, user_id)
+                        async with AsyncSessionLocal() as session:
+                            draft_data = dict(draft) if isinstance(draft, dict) else {}
+                            draft_data["stage"] = "filling_profile"
+                            draft_data["revision_count"] = 0
+                            draft_data["pending_thread_id"] = None
+                            await upsert_idempotent_response(
+                                session,
+                                idempotency_key=f"feishu_onboarding_draft:{open_id}",
+                                event_type="feishu_onboarding_draft",
+                                snapshot=draft_data,
+                            )
+                            await session.commit()
+                        reply = CoachReply(intent="help", text="请填写建档表单开启专属计划。")
+                        final_card = build_onboarding_form_card(values=prefill)
+
+                    if placeholder_id:
+                        await self.update_card(placeholder_id, final_card)
+                    else:
+                        await self.send_card(open_id, final_card)
+                    return reply
+            else:
+                active_plan = None
+
+            # 2. 常规单窗编排（图片识图 / 安全分诊 / #telemetry / 预算 / 记忆 / 疲劳 / 帮助）
             image_bytes: bytes | None = None
             if image_key:
                 image_bytes = await self.download_image_resource(message_id, image_key)
@@ -413,12 +892,18 @@ class FeishuChannelAdapter:
             async with AsyncSessionLocal() as session:
                 reply = await handle_coach_message(
                     session,
-                    user_id=f"feishu_{open_id}",
+                    user_id=user_id,
                     text=text,
                     image_bytes=image_bytes,
                     is_sandbox=self.is_sandbox,
                 )
-            final_card = build_coach_reply_card(reply)
+
+            # 无生效计划且未命中已有快路（落入 help）-> 引导建档表单卡片
+            if not image_key and active_plan is None and reply.intent == "help":
+                prefill = await self._resolve_onboarding_prefill(open_id, user_id)
+                final_card = build_onboarding_form_card(values=prefill)
+            else:
+                final_card = build_coach_reply_card(reply)
         except Exception as exc:
             logger.exception("处理飞书消息失败: open_id=%s message_id=%s", open_id, message_id)
             reply = CoachReply(
@@ -441,6 +926,84 @@ class FeishuChannelAdapter:
                 await self._cache_diet_preview(sent_id, reply.card_payload)
         return reply
 
+    async def _handle_revision_message(
+        self,
+        *,
+        open_id: str,
+        text: str,
+        draft: dict[str, Any],
+        placeholder_id: str | None,
+    ) -> CoachReply:
+        """处理处于「等待调整意见」状态的文字回复：安全闸门 → resume(False) → 新一轮生成。"""
+        user_id = f"feishu_{open_id}"
+        triage = evaluate_safety_triage(raw_text=text)
+        if triage.blocked:
+            async with AsyncSessionLocal() as session:
+                updated = dict(draft)
+                updated["stage"] = "safety_blocked"
+                updated["pending_thread_id"] = None
+                await upsert_idempotent_response(
+                    session,
+                    idempotency_key=f"feishu_onboarding_draft:{open_id}",
+                    event_type="feishu_onboarding_draft",
+                    snapshot=updated,
+                )
+                await session.commit()
+            reply = CoachReply(intent="safety_blocked", text=triage.message or "")
+            card = build_coach_reply_card(reply)
+            if placeholder_id:
+                await self.update_card(placeholder_id, card)
+            else:
+                await self.send_card(open_id, card)
+            return reply
+
+        pending_thread_id = str(draft.get("pending_thread_id") or "").strip()
+        profile_raw = draft.get("profile")
+        if not isinstance(profile_raw, dict):
+            card = build_onboarding_form_card()
+            if placeholder_id:
+                await self.update_card(placeholder_id, card)
+            else:
+                await self.send_card(open_id, card)
+            return CoachReply(intent="help", text="建档草稿已过期，请重新填写档案。")
+
+        if pending_thread_id:
+            async with AsyncSessionLocal() as session:
+                run_row = await get_thread_run(session, pending_thread_id)
+                if run_row is not None:
+                    await approve_plan_session(
+                        session,
+                        self._get_plan_graph(),
+                        thread_id=pending_thread_id,
+                        user_id=user_id,
+                        is_sandbox=self.is_sandbox,
+                        expected_version=run_row.plan_version,
+                        approved=False,
+                        feedback=text,
+                    )
+
+        profile = UserProfile.model_validate(profile_raw)
+        next_revision_count = int(draft.get("revision_count", 0)) + 1
+        progress_card = build_plan_progress_card(
+            "安全检查",
+            note=f"已收到第 {next_revision_count} 轮调整意见，正在重新制定方案...",
+        )
+        if placeholder_id:
+            await self.update_card(placeholder_id, progress_card)
+            progress_card_id = placeholder_id
+        else:
+            progress_card_id = await self.send_card(open_id, progress_card) or ""
+
+        if progress_card_id:
+            await self._launch_plan_generation(
+                open_id=open_id,
+                profile=profile,
+                progress_card_id=progress_card_id,
+                revision_count=next_revision_count,
+                revision_feedback=text.strip(),
+            )
+        return CoachReply(intent="help", text="已收到调整意见，正在重新生成方案。")
+
     async def _safe_update_card(self, message_id: str, card: CoachCard) -> bool:
         """安全更新卡片，避免失败兜底 Patch 自身异常再次向外抛出。"""
         try:
@@ -455,8 +1018,9 @@ class FeishuChannelAdapter:
         open_message_id: str,
         action_id: str,
         value: dict[str, Any] | None = None,
+        form_value: dict[str, Any] | None = None,
     ) -> CoachCard | None:
-        """处理飞书 Card JSON 2.0 按钮回调（白名单 + 幂等防重 + 异常兜底与可重试收口）。"""
+        """处理飞书 Card JSON 2.0 按钮/表单回调（白名单 + 幂等防重 + 异常兜底与可重试收口）。"""
         if not is_allowed_feishu_sender(open_id, self.owner_open_id):
             logger.info(
                 "忽略非主人白名单飞书卡片回调: open_id=%s action_id=%s",
@@ -471,6 +1035,7 @@ class FeishuChannelAdapter:
                 open_message_id=open_message_id,
                 action_id=action_id,
                 value=value,
+                form_value=form_value,
             )
         except Exception:
             logger.exception(
@@ -497,9 +1062,362 @@ class FeishuChannelAdapter:
         open_message_id: str,
         action_id: str,
         value: dict[str, Any] | None = None,
+        form_value: dict[str, Any] | None = None,
     ) -> CoachCard | None:
         user_id = f"feishu_{open_id}"
         action_key = f"feishu_card_action:{open_message_id}"
+        draft_key = f"feishu_onboarding_draft:{open_id}"
+
+        # --- M1 建档表单提交 ---
+        if action_id == "onboarding_submit_profile":
+            patch, errors = parse_onboarding_form(form_value)
+            raw_echo = dict(form_value) if isinstance(form_value, dict) else {}
+            if errors:
+                async with AsyncSessionLocal() as session:
+                    existing = await get_idempotent_response(session, draft_key)
+                    draft_data = dict(existing) if isinstance(existing, dict) else {}
+                    merged_echo = dict(draft_data.get("form_values") or {})
+                    merged_echo.update(raw_echo)
+                    draft_data["stage"] = "filling_profile"
+                    draft_data["form_values"] = merged_echo
+                    await upsert_idempotent_response(
+                        session,
+                        idempotency_key=draft_key,
+                        event_type="feishu_onboarding_draft",
+                        snapshot=draft_data,
+                    )
+                    await session.commit()
+                retry_form_card = build_onboarding_form_card(values=merged_echo, errors=errors)
+                await self.update_card(open_message_id, retry_form_card)
+                return retry_form_card
+
+            async with AsyncSessionLocal() as session:
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={"action_id": action_id},
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+                existing = await get_idempotent_response(session, draft_key)
+                draft_data = dict(existing) if isinstance(existing, dict) else {}
+                patch_dict = patch.model_dump(exclude_none=True)
+                draft_data.update(
+                    {
+                        "stage": "awaiting_parq",
+                        "profile_patch": patch_dict,
+                        "form_values": patch_dict,
+                        "revision_count": 0,
+                        "pending_thread_id": None,
+                    }
+                )
+                await upsert_idempotent_response(
+                    session,
+                    idempotency_key=draft_key,
+                    event_type="feishu_onboarding_draft",
+                    snapshot=draft_data,
+                )
+                await session.commit()
+
+            submitted_card = CoachCard(
+                title="基础档案已提交",
+                theme="green",
+                markdown_body="基础档案已保存，请完成下方的 **PAR-Q+ 运动安全筛查** 卡片。",
+            )
+            await self.update_card(open_message_id, submitted_card)
+            parq_card = build_parq_card()
+            await self.send_card(open_id, parq_card)
+            return parq_card
+
+        # --- M1 PAR-Q 安全筛查提交 ---
+        if action_id == "onboarding_submit_parq":
+            red_flags, errors = parse_parq_form(form_value)
+            if errors:
+                parq_err_card = build_parq_card(errors=errors)
+                await self.update_card(open_message_id, parq_err_card)
+                return parq_err_card
+
+            async with AsyncSessionLocal() as session:
+                existing_action = await get_idempotent_response(session, action_key)
+                if existing_action is not None:
+                    return None
+                draft = await get_idempotent_response(session, draft_key)
+                if not isinstance(draft, dict) or not isinstance(draft.get("profile_patch"), dict):
+                    expired = CoachCard(
+                        title="建档会话已过期",
+                        theme="orange",
+                        markdown_body="建档草稿不存在或已过期，请发送「开始」重新填写基础档案。",
+                    )
+                    await self.update_card(open_message_id, expired)
+                    return expired
+
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={"action_id": action_id, "red_flags": list(red_flags)},
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+
+                profile_data = dict(draft["profile_patch"])
+                profile_data["medical_red_flags"] = list(red_flags)
+                profile_data["parq_confirmed"] = True
+                profile = UserProfile.model_validate(profile_data)
+
+                await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+                await upsert_user_profile(session, user_id, profile)
+
+                if red_flags:
+                    triage = evaluate_safety_triage(profile=profile)
+                    safety_msg = triage.message or "检测到运动医疗高危风险，请先咨询执业医师。"
+                    draft_data = dict(draft)
+                    draft_data["stage"] = "safety_blocked"
+                    draft_data["profile"] = profile.model_dump(mode="json")
+                    draft_data["safety_message"] = safety_msg
+                    await upsert_idempotent_response(
+                        session,
+                        idempotency_key=draft_key,
+                        event_type="feishu_onboarding_draft",
+                        snapshot=draft_data,
+                    )
+                    await session.commit()
+                    red_card = CoachCard(
+                        title="医疗安全风险提示",
+                        theme="red",
+                        markdown_body=safety_msg,
+                    )
+                    await self.update_card(open_message_id, red_card)
+                    return red_card
+
+                await session.commit()
+
+            parq_ok_card = CoachCard(
+                title="PAR-Q+ 安全筛查已通过",
+                theme="green",
+                markdown_body="安全筛查已确认无高危红线，正在后台为你制定专属训练与饮食方案...",
+            )
+            await self.update_card(open_message_id, parq_ok_card)
+            progress_card = build_plan_progress_card("安全检查")
+            progress_msg_id = await self.send_card(open_id, progress_card)
+            if progress_msg_id:
+                await self._launch_plan_generation(
+                    open_id=open_id,
+                    profile=profile,
+                    progress_card_id=progress_msg_id,
+                    revision_count=0,
+                    revision_feedback=None,
+                )
+            return progress_card
+
+        # --- M1 HITL 方案确认生效 ---
+        if action_id == "plan_approve":
+            async with AsyncSessionLocal() as session:
+                existing_action = await get_idempotent_response(session, action_key)
+                if existing_action is not None:
+                    return None
+
+                preview_meta = await get_idempotent_response(
+                    session,
+                    f"feishu_plan_preview:{open_message_id}",
+                )
+                if not isinstance(preview_meta, dict) or not preview_meta.get("thread_id"):
+                    expired = CoachCard(
+                        title="方案预览已过期",
+                        theme="orange",
+                        markdown_body="方案预览已过期，请发送「开始」重新生成。",
+                    )
+                    await self.update_card(open_message_id, expired)
+                    return expired
+
+                thread_id = str(preview_meta["thread_id"])
+                run_row = await get_thread_run(session, thread_id)
+                if run_row is None:
+                    expired = CoachCard(
+                        title="方案会话不存在",
+                        theme="orange",
+                        markdown_body="未找到对应编排会话，请发送「开始」重新生成。",
+                    )
+                    await self.update_card(open_message_id, expired)
+                    return expired
+
+                res = await approve_plan_session(
+                    session,
+                    self._get_plan_graph(),
+                    thread_id=thread_id,
+                    user_id=user_id,
+                    is_sandbox=self.is_sandbox,
+                    expected_version=run_row.plan_version,
+                    approved=True,
+                )
+                await save_idempotent_response(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={
+                        "action_id": action_id,
+                        "thread_id": thread_id,
+                        "plan_id": res.plan_id,
+                        "plan_version": res.plan_version,
+                    },
+                )
+                draft = await get_idempotent_response(session, draft_key)
+                draft_data = dict(draft) if isinstance(draft, dict) else {}
+                draft_data["stage"] = "completed"
+                draft_data["pending_thread_id"] = None
+                await upsert_idempotent_response(
+                    session,
+                    idempotency_key=draft_key,
+                    event_type="feishu_onboarding_draft",
+                    snapshot=draft_data,
+                )
+                await session.commit()
+
+            approved_card = build_plan_approved_card(res.plan_version)
+            await self.update_card(open_message_id, approved_card)
+            return approved_card
+
+        # --- M1 HITL 我要调整 ---
+        if action_id == "plan_revise":
+            async with AsyncSessionLocal() as session:
+                existing_action = await get_idempotent_response(session, action_key)
+                if existing_action is not None:
+                    return None
+
+                preview_meta = await get_idempotent_response(
+                    session,
+                    f"feishu_plan_preview:{open_message_id}",
+                )
+                if not isinstance(preview_meta, dict) or not preview_meta.get("thread_id"):
+                    expired = CoachCard(
+                        title="方案预览已过期",
+                        theme="orange",
+                        markdown_body="方案预览已过期，请发送「开始」重新生成。",
+                    )
+                    await self.update_card(open_message_id, expired)
+                    return expired
+
+                draft = await get_idempotent_response(session, draft_key)
+                draft_data = dict(draft) if isinstance(draft, dict) else {}
+                revision_count = int(
+                    draft_data.get("revision_count", preview_meta.get("revision_count", 0))
+                )
+                if revision_count >= MAX_REVISION_ROUNDS:
+                    workout_raw = preview_meta.get("workout_plan")
+                    diet_raw = preview_meta.get("diet_plan")
+                    limit_card = build_plan_preview_card(
+                        workout_plan=(
+                            WorkoutPlan.model_validate(workout_raw) if workout_raw else None
+                        ),
+                        diet_plan=DietPlan.model_validate(diet_raw) if diet_raw else None,
+                        policy_warnings=list(preview_meta.get("policy_warnings") or []),
+                        is_fallback=bool(preview_meta.get("is_fallback", False)),
+                        revision_round=revision_count,
+                        allow_revise=False,
+                        extra_notice=(
+                            f"⚠️ 每份画像最多调整 **{MAX_REVISION_ROUNDS} 轮**，"
+                            "请先点击「确认生效」采纳当前方案；之后随时可以发送「重新生成」。"
+                        ),
+                    )
+                    await self.update_card(open_message_id, limit_card)
+                    return limit_card
+
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={"action_id": action_id, "thread_id": preview_meta["thread_id"]},
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+
+                draft_data.update(
+                    {
+                        "stage": "awaiting_revision",
+                        "pending_thread_id": str(preview_meta["thread_id"]),
+                        "pending_preview_message_id": open_message_id,
+                        "revision_count": revision_count,
+                        "profile": preview_meta.get("profile") or draft_data.get("profile"),
+                    }
+                )
+                await upsert_idempotent_response(
+                    session,
+                    idempotency_key=draft_key,
+                    event_type="feishu_onboarding_draft",
+                    snapshot=draft_data,
+                )
+                await session.commit()
+
+            revise_prompt_card = CoachCard(
+                title="等待你的调整意见",
+                theme="blue",
+                markdown_body=(
+                    "请直接回复你想调整的地方（例如：希望减少下肢跳跃动作、想把训练安排在周末、"
+                    "或者换掉某种你不喜欢的食材）。"
+                ),
+            )
+            await self.update_card(open_message_id, revise_prompt_card)
+            return revise_prompt_card
+
+        # --- M1 方案生成失败后点击重试 ---
+        if action_id == "plan_retry":
+            async with AsyncSessionLocal() as session:
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={"action_id": action_id},
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+                retry_meta = await get_idempotent_response(
+                    session,
+                    f"feishu_plan_preview:{open_message_id}",
+                )
+                draft = await get_idempotent_response(session, draft_key)
+                await session.commit()
+
+            profile_raw = (retry_meta.get("profile") if isinstance(retry_meta, dict) else None) or (
+                draft.get("profile") if isinstance(draft, dict) else None
+            )
+            if not isinstance(profile_raw, dict):
+                expired = CoachCard(
+                    title="重试信息已过期",
+                    theme="orange",
+                    markdown_body="未找到待重试的建档画像，请发送「开始」重新填写。",
+                )
+                await self.update_card(open_message_id, expired)
+                return expired
+
+            profile = UserProfile.model_validate(profile_raw)
+            revision_count = int(
+                (retry_meta or {}).get("revision_count", (draft or {}).get("revision_count", 0))
+            )
+            revision_feedback = (retry_meta or {}).get("revision_feedback") or (draft or {}).get(
+                "last_revision_feedback"
+            )
+            retrying_card = CoachCard(
+                title="已发起重试",
+                theme="blue",
+                markdown_body="已为你重新发起方案生成，请留意下方新的进度卡片。",
+            )
+            await self.update_card(open_message_id, retrying_card)
+            progress_card = build_plan_progress_card("安全检查")
+            new_progress_id = await self.send_card(open_id, progress_card)
+            if new_progress_id:
+                await self._launch_plan_generation(
+                    open_id=open_id,
+                    profile=profile,
+                    progress_card_id=new_progress_id,
+                    revision_count=revision_count,
+                    revision_feedback=revision_feedback,
+                )
+            return progress_card
 
         if action_id == "diet_confirm_meal":
             async with AsyncSessionLocal() as session:
@@ -628,6 +1546,88 @@ class FeishuChannelAdapter:
         )
         return None
 
+    async def handle_bot_menu_async(
+        self,
+        open_id: str,
+        event_key: str,
+        event_id: str | None = None,
+    ) -> CoachCard | None:
+        """处理飞书机器人自定义菜单点击事件（白名单 + 按 event_id 去重 + 路由分派）。"""
+        if not is_allowed_feishu_sender(open_id, self.owner_open_id):
+            logger.info("忽略非主人白名单飞书菜单事件: open_id=%s event_key=%s", open_id, event_key)
+            return None
+
+        if event_id:
+            async with AsyncSessionLocal() as session:
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=f"feishu_menu:{event_id}",
+                    event_type="feishu_menu",
+                    snapshot={"open_id": open_id, "event_key": event_key},
+                )
+                await session.commit()
+            if not claimed:
+                logger.info("跳过重复飞书菜单事件: event_id=%s", event_id)
+                return None
+
+        user_id = f"feishu_{open_id}"
+
+        if event_key == "menu_start":
+            async with AsyncSessionLocal() as session:
+                draft = await get_idempotent_response(session, f"feishu_onboarding_draft:{open_id}")
+            if isinstance(draft, dict) and draft.get("stage") == "awaiting_parq":
+                card = build_parq_card()
+            else:
+                prefill = await self._resolve_onboarding_prefill(open_id, user_id)
+                card = build_onboarding_form_card(values=prefill)
+            await self.send_card(open_id, card)
+            return card
+
+        if event_key == "menu_today_plan":
+            async with AsyncSessionLocal() as session:
+                active_plan = await get_active_plan(session, user_id)
+                profile = await get_user_profile(session, user_id)
+            if active_plan is None or not active_plan.workout_plan:
+                prefill = await self._resolve_onboarding_prefill(open_id, user_id)
+                card = build_onboarding_form_card(values=prefill)
+            else:
+                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                local_date = resolve_local_date(tz_name)
+                workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
+                card = build_today_workout_card(
+                    workout_plan,
+                    day_index=local_date.isoweekday(),
+                    local_date_str=local_date.isoformat(),
+                )
+            await self.send_card(open_id, card)
+            return card
+
+        if event_key == "menu_log_meal":
+            card = build_meal_guide_card()
+            await self.send_card(open_id, card)
+            return card
+
+        if event_key == "menu_open_workbook":
+            card = build_menu_placeholder_card(
+                "多维表格「训练本」",
+                "M2",
+                "训练日志、身体数据、饮食记录与趋势仪表盘将自动同步到你的专属飞书多维表格。",
+            )
+            await self.send_card(open_id, card)
+            return card
+
+        if event_key == "menu_weekly_review":
+            card = build_menu_placeholder_card(
+                "周级复盘",
+                "M4",
+                "每周日将自动运行 EMA 抗噪校准并推送下周训练进阶与热量微调建议卡片。",
+            )
+            await self.send_card(open_id, card)
+            return card
+
+        logger.warning("收到未知飞书菜单 event_key=%s open_id=%s", event_key, open_id)
+        return None
+
 
 def is_allowed_feishu_sender(open_id: str, owner_open_id: str = "") -> bool:
     """个人专属机器人白名单校验：未配置 owner_open_id 时放行，已配置时仅允许主人触发。"""
@@ -725,7 +1725,9 @@ def _build_feishu_event_handler(
         open_message_id = getattr(context, "open_message_id", None) if context is not None else None
         raw_value = getattr(action, "value", None) if action is not None else None
         value = raw_value if isinstance(raw_value, dict) else {}
-        action_id = str(value.get("action_id") or "").strip()
+        raw_form_value = getattr(action, "form_value", None) if action is not None else None
+        form_value = raw_form_value if isinstance(raw_form_value, dict) else None
+        action_id = str(value.get("action_id") or getattr(action, "name", None) or "").strip()
 
         if not open_id or not open_message_id or not action_id:
             return P2CardActionTriggerResponse()
@@ -742,6 +1744,7 @@ def _build_feishu_event_handler(
                 open_message_id=open_message_id,
                 action_id=action_id,
                 value=value,
+                form_value=form_value,
             ),
             loop,
         )
@@ -755,10 +1758,41 @@ def _build_feishu_event_handler(
             {"toast": {"type": "info", "content": "已收到，处理中..."}}
         )
 
+    def _on_bot_menu(data: Any) -> None:
+        event = getattr(data, "event", None)
+        header = getattr(data, "header", None)
+        operator = getattr(event, "operator", None)
+        operator_id = getattr(operator, "operator_id", None) if operator is not None else None
+        open_id = getattr(operator_id, "open_id", None) if operator_id is not None else None
+        event_key = str(getattr(event, "event_key", None) or "").strip()
+        event_id = getattr(header, "event_id", None) if header is not None else None
+
+        if not open_id or not event_key:
+            return
+        if not is_allowed_feishu_sender(open_id, effective_owner):
+            logger.info("忽略非主人白名单飞书菜单点击: open_id=%s", open_id)
+            return
+
+        fut = asyncio.run_coroutine_threadsafe(
+            adapter.handle_bot_menu_async(
+                open_id=open_id,
+                event_key=event_key,
+                event_id=event_id,
+            ),
+            loop,
+        )
+        fut.add_done_callback(
+            lambda f, ek=event_key, eid=event_id: _log_future_exception(
+                f,
+                context=f"bot_menu:{ek}:{eid}",
+            )
+        )
+
     return (
         lark.EventDispatcherHandler.builder("", "")
         .register_p2_im_message_receive_v1(_on_im_message_receive)
         .register_p2_card_action_trigger(_on_card_action_trigger)
+        .register_p2_application_bot_menu_v6(_on_bot_menu)
         .build()
     )
 

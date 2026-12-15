@@ -766,7 +766,16 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
         self.is_sandbox = is_sandbox
         self.sent_cards: list[tuple[str, str, CoachCard]] = []
         self.updated_cards: list[tuple[str, CoachCard]] = []
+        self.reactions: list[tuple[str, str]] = []
         self._seq = 0
+
+    async def add_message_reaction(
+        self,
+        message_id: str,
+        emoji_type: str = "EYES",
+    ) -> bool:
+        self.reactions.append((message_id, emoji_type))
+        return True
 
     async def send_text(self, target_id: str, text: str) -> str | None:
         self._seq += 1
@@ -836,8 +845,9 @@ async def test_feishu_message_dedup_and_preview_cache() -> None:
         )
         assert first_reply is not None
         assert first_reply.card_type == "diet_preview"
+        assert len(adapter.reactions) == 1
         assert len(adapter.sent_cards) == 1
-        assert len(adapter.updated_cards) == 1
+        assert len(adapter.updated_cards) == 0
         card_msg_id = adapter.sent_cards[0][1]
 
         # 验证服务端预览缓存已写入 event_idempotency_logs
@@ -855,8 +865,9 @@ async def test_feishu_message_dedup_and_preview_cache() -> None:
             image_key="img_v3_test_key",
         )
         assert second_reply is None
+        assert len(adapter.reactions) == 1
         assert len(adapter.sent_cards) == 1
-        assert len(adapter.updated_cards) == 1
+        assert len(adapter.updated_cards) == 0
     finally:
         async with AsyncSessionLocal() as session:
             keys = [f"feishu_msg:{incoming_msg_id}"]

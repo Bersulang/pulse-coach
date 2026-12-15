@@ -125,7 +125,7 @@ class ThreadRun(Base):
     __table_args__ = (
         CheckConstraint(
             "status IN ('running', 'needs_input', 'safety_blocked', "
-            "'awaiting_approval', 'completed', 'expired')",
+            "'awaiting_approval', 'completed', 'expired', 'failed')",
             name="ck_thread_runs_status",
         ),
         Index("idx_thread_runs_owner", "owner_user_id", text("updated_at DESC")),

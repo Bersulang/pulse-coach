@@ -250,6 +250,35 @@ async def save_idempotent_response(
     await session.execute(stmt)
 
 
+async def upsert_idempotent_response(
+    session: AsyncSession,
+    *,
+    idempotency_key: str,
+    event_type: str,
+    snapshot: dict[str, Any],
+) -> None:
+    """覆盖写入幂等表快照（用于进行中的建档草稿与待调整状态等可变会话快照）。"""
+    now = datetime.now(UTC)
+    stmt = (
+        pg_insert(EventIdempotencyLog)
+        .values(
+            idempotency_key=idempotency_key,
+            event_type=event_type,
+            response_snapshot=snapshot,
+            processed_at=now,
+        )
+        .on_conflict_do_update(
+            index_elements=[EventIdempotencyLog.idempotency_key],
+            set_={
+                "event_type": event_type,
+                "response_snapshot": snapshot,
+                "processed_at": now,
+            },
+        )
+    )
+    await session.execute(stmt)
+
+
 async def claim_idempotency_key(
     session: AsyncSession,
     *,
