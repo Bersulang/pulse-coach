@@ -1,5 +1,6 @@
 from typing import Literal
 
+import httpx
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
@@ -71,4 +72,6 @@ def get_llm(
         temperature=temperature,
         timeout=30.0,
         max_retries=2,
+        http_client=httpx.Client(follow_redirects=False, timeout=30.0),
+        http_async_client=httpx.AsyncClient(follow_redirects=False, timeout=30.0),
     )

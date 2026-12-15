@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from app.common.exceptions import AppException, ErrorCode
 from app.core.config import settings
 
+# 上传图片体积上限（5MB）
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
 # 线上公共部署默认放行的官方模型提供商 HTTPS 域名白名单（阻断 SSRF 与 DNS Rebinding）
 ALLOWED_LLM_HOSTS: frozenset[str] = frozenset(
     {
@@ -196,3 +199,20 @@ def hash_webhook_token(raw_token: str) -> str:
 def verify_webhook_token(raw_token: str, stored_hash: str) -> bool:
     """常量时间比对 Webhook Token，防止时序侧信道攻击。"""
     return hmac.compare_digest(hash_webhook_token(raw_token), stored_hash)
+
+
+def validate_image_upload(data: bytes) -> str:
+    """校验上传图片体积与真实文件头魔数，返回受控 MIME 类型。"""
+    if not data:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "上传图片内容为空")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "图片大小超过 5MB 上限")
+
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+
+    raise AppException(ErrorCode.VALIDATION_ERROR, "仅支持 JPEG、PNG 或 WebP 格式的真实图片")
