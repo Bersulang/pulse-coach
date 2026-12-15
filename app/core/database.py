@@ -66,6 +66,7 @@ async def postgres_checkpointer(
         conninfo=dsn or settings.psycopg_dsn,
         max_size=10,
         kwargs={"autocommit": True, "row_factory": dict_row},
+        check=AsyncConnectionPool.check_connection,
         open=False,
     )
     await pool.open()
