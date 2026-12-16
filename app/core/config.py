@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     vlm_base_url: str | None = None
     vlm_model: str | None = None
 
+    # M3c 可选语音识别配置（OpenAI 兼容 /audio/transcriptions，直接上传 ogg/opus）
+    asr_api_key: SecretStr | None = None
+    asr_base_url: str | None = None
+    asr_model: str = "whisper-1"
+
     # mock模式配置，用于网页沙盒环境
     mock_mode: bool = False
 

@@ -20,6 +20,7 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 ALLOWED_LLM_HOSTS: frozenset[str] = frozenset(
     {
         "api.openai.com",
+        "api.groq.com",
         "api.deepseek.com",
         "openrouter.ai",
         "api.anthropic.com",

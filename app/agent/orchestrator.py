@@ -23,7 +23,7 @@ from app.core.repository import (
 )
 from app.schemas.fitness import MealType
 from app.schemas.telemetry import BiometricInput, MemoryCategory
-from app.tools.diet_vision import analyze_meal_photo
+from app.tools.diet_vision import analyze_meal_photo, estimate_rough_meal_text
 from app.tools.safety import evaluate_safety_triage
 
 _TELEMETRY_PREFIX = re.compile(r"^#telemetry(?:\s+|$)", re.IGNORECASE)
@@ -41,9 +41,38 @@ _KV_FIELD_ALIASES: dict[str, str] = {
     "complaint_text": "complaint_text",
 }
 
-_BUDGET_KEYWORDS = ("还能吃", "剩余热量", "预算", "今天吃了")
+_BUDGET_KEYWORDS = ("还能吃", "剩余热量", "剩余", "预算", "吃了多少", "摄入多少", "卡路里多少")
 _MEMORY_KEYWORDS = ("记住", "讨厌吃", "不爱吃", "不喜欢吃", "加班")
 _FATIGUE_KEYWORDS = ("累", "没睡好", "酸痛", "疲惫", "膝盖", "腰酸")
+_ROUGH_DIET_KEYWORDS = (
+    "吃了",
+    "喝了",
+    "刚吃",
+    "刚喝",
+    "早餐吃",
+    "早饭吃",
+    "午餐吃",
+    "午饭吃",
+    "晚餐吃",
+    "晚饭吃",
+    "加餐吃",
+    "夜宵吃",
+    "点了外卖",
+)
+_ROUGH_DIET_MEAL_RE = re.compile(
+    r"(?:早餐|早饭|午餐|午饭|晚餐|晚饭|加餐|夜宵|中午|晚上|早上).{0,6}(?:吃|喝)"
+)
+
+
+def _is_budget_query(text: str) -> bool:
+    return any(kw in text for kw in _BUDGET_KEYWORDS)
+
+
+def _is_rough_diet_text(text: str) -> bool:
+    if _is_budget_query(text):
+        return False
+    return any(kw in text for kw in _ROUGH_DIET_KEYWORDS) or bool(_ROUGH_DIET_MEAL_RE.search(text))
+
 
 _HELP_TEXT = (
     "我是 Pulse-Coach 私人教练，你可以直接在这里发给我：\n"
@@ -117,6 +146,22 @@ def parse_telemetry_command(text: str) -> BiometricInput | None:
         return BiometricInput.model_validate(raw_data)
     except ValidationError:
         return None
+
+
+def _build_text_llm(
+    *,
+    is_sandbox: bool,
+    byok: ByokCredentials | None,
+) -> BaseChatModel:
+    if is_sandbox:
+        return get_llm(task_type="text", use_mock=True)
+    creds = byok or ByokCredentials()
+    return get_llm(
+        task_type="text",
+        api_key=creds.api_key.get_secret_value() if creds.api_key else None,
+        base_url=creds.base_url,
+        model=creds.model,
+    )
 
 
 def _build_vlm(
@@ -266,8 +311,8 @@ async def handle_coach_message(
             card_payload=preview.model_dump(mode="json"),
         )
 
-    # Step 4.1: 今日饮食预算查询
-    if any(kw in stripped for kw in _BUDGET_KEYWORDS):
+    # Step 4.1: 今日饮食预算查询（严格避开「今天吃了一碗牛肉面」等记餐语句）
+    if _is_budget_query(stripped):
         profile = await get_user_profile(session, user_id)
         active_plan = await get_active_plan(session, user_id)
         tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
@@ -329,7 +374,26 @@ async def handle_coach_message(
             is_sandbox=is_sandbox,
         )
 
-    # Step 4.4: 兜底帮助提示
+    # Step 4.4: 自然语言粗记饮食（文本与语音转写共用，复用「确认入账 / 放弃」卡片链路）
+    if _is_rough_diet_text(stripped):
+        profile = await get_user_profile(session, user_id)
+        tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+        meal_type = _infer_meal_type(stripped, tz_name)
+        llm = _build_text_llm(is_sandbox=is_sandbox, byok=byok)
+        preview = await estimate_rough_meal_text(stripped, meal_type, llm)
+        summary_text = (
+            f"已粗略估算本餐约 {preview.total_calories:.0f} kcal"
+            f"（蛋白 {preview.total_protein_g:.1f}g / 碳水 {preview.total_carbs_g:.1f}g / "
+            f"脂肪 {preview.total_fat_g:.1f}g），请确认明细后入账。"
+        )
+        return CoachReply(
+            intent="diet_rough",
+            text=summary_text,
+            card_type="diet_preview",
+            card_payload=preview.model_dump(mode="json"),
+        )
+
+    # Step 4.5: 兜底帮助提示
     return CoachReply(intent="help", text=_HELP_TEXT)
 
 

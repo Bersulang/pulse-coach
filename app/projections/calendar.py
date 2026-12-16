@@ -2,7 +2,9 @@ import asyncio
 import hashlib
 import json
 import logging
-from datetime import date, datetime, timedelta
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,6 +15,8 @@ from app.channels.base import CoachCard
 from app.core.repository import (
     delete_projection_maps,
     get_active_plan,
+    get_daily_session_override,
+    get_effective_day,
     get_feishu_workbook,
     get_projection_map,
     get_user_profile,
@@ -22,7 +26,7 @@ from app.core.repository import (
     resolve_local_date,
     upsert_projection_map,
 )
-from app.projections.calendar_client import CalendarClient, CalendarEventInput
+from app.projections.calendar_client import BusyInterval, CalendarClient, CalendarEventInput
 from app.projections.capabilities import (
     CapabilityUnavailable,
     CardNotifier,
@@ -44,6 +48,132 @@ TARGET_CALENDAR_EVENT = "feishu_calendar_event"
 TARGET_CALENDAR_EVENT_META = "feishu_calendar_event_meta"
 
 _CALENDAR_IDEMPOTENCY_NS = UUID("91a7c0b4-28d2-4d35-b55c-84a2f0e91377")
+
+_RESCHEDULE_WINDOW_START = (7, 0)
+_RESCHEDULE_WINDOW_END = (22, 0)
+_QUIET_END_LOCAL = (7, 30)
+_QUIET_START_LOCAL = (22, 30)
+_RESCHEDULE_STEP_MINUTES = 30
+_MIN_RESCHEDULE_LEAD_MINUTES = 15
+MAX_RESCHEDULE_CANDIDATES = 2
+
+
+@dataclass(frozen=True)
+class RescheduleSuggestion:
+    """当日训练日程与主日历忙闲冲突时的改期建议（最多 2 个候选时段）。"""
+
+    original_time: str
+    candidates: tuple[str, ...]
+
+
+def _in_quiet_window(slot_start: datetime, slot_end: datetime) -> bool:
+    """判断候选训练时段是否落入当地静默时段（22:30 至次日 07:30）。"""
+    start_hm = (slot_start.hour, slot_start.minute)
+    end_hm = (slot_end.hour, slot_end.minute)
+    if start_hm < _QUIET_END_LOCAL or start_hm >= _QUIET_START_LOCAL:
+        return True
+    if slot_end.date() != slot_start.date() or end_hm > _QUIET_START_LOCAL:
+        return True
+    return False
+
+
+def find_reschedule_candidates(
+    *,
+    local_date: date,
+    tz_name: str,
+    planned_time: str | None,
+    session_minutes: int | None,
+    busy_intervals: list[BusyInterval],
+    own_event_id: str | None = None,
+    exclude_own_exact_match: bool = False,
+    now_utc: datetime | None = None,
+) -> RescheduleSuggestion | None:
+    """纯函数：检测时段冲突，在当地 07:00-22:00 按 30min 步长选 ≥ now+15min 的最近 ≤2 空闲段。"""
+    tz = _resolve_tz(tz_name)
+    hour, minute = _parse_hhmm(planned_time)
+    duration = (
+        session_minutes if (session_minutes and session_minutes > 0) else DEFAULT_SESSION_MINUTES
+    )
+    planned_start = datetime(
+        local_date.year, local_date.month, local_date.day, hour, minute, tzinfo=tz
+    )
+    planned_end = planned_start + timedelta(minutes=duration)
+    planned_start_utc = planned_start.astimezone(UTC)
+    planned_end_utc = planned_end.astimezone(UTC)
+    min_start_utc: datetime | None = None
+    if now_utc is not None:
+        norm_now = now_utc.astimezone(UTC) if now_utc.tzinfo else now_utc.replace(tzinfo=UTC)
+        min_start_utc = norm_now + timedelta(minutes=_MIN_RESCHEDULE_LEAD_MINUTES)
+
+    # 过滤用户自己的训练日程（按 event_id 匹配，或已同步日程的时间完全一致最多排除一条）
+    effective_busy: list[tuple[datetime, datetime]] = []
+    exact_excluded = False
+    for iv in busy_intervals:
+        iv_start = iv.start.astimezone(UTC) if iv.start.tzinfo else iv.start.replace(tzinfo=UTC)
+        iv_end = iv.end.astimezone(UTC) if iv.end.tzinfo else iv.end.replace(tzinfo=UTC)
+        if iv_end <= iv_start:
+            continue
+        if own_event_id and iv.event_id and iv.event_id == own_event_id:
+            continue
+        if (
+            exclude_own_exact_match
+            and not exact_excluded
+            and iv.event_id is None
+            and iv_start == planned_start_utc
+            and iv_end == planned_end_utc
+        ):
+            exact_excluded = True
+            continue
+        effective_busy.append((iv_start, iv_end))
+
+    has_conflict = any(
+        b_start < planned_end_utc and b_end > planned_start_utc for b_start, b_end in effective_busy
+    )
+    if not has_conflict:
+        return None
+
+    win_start = datetime(
+        local_date.year,
+        local_date.month,
+        local_date.day,
+        _RESCHEDULE_WINDOW_START[0],
+        _RESCHEDULE_WINDOW_START[1],
+        tzinfo=tz,
+    )
+    win_end = datetime(
+        local_date.year,
+        local_date.month,
+        local_date.day,
+        _RESCHEDULE_WINDOW_END[0],
+        _RESCHEDULE_WINDOW_END[1],
+        tzinfo=tz,
+    )
+
+    valid_slots: list[datetime] = []
+    cursor = win_start
+    step = timedelta(minutes=_RESCHEDULE_STEP_MINUTES)
+    dur_delta = timedelta(minutes=duration)
+    while cursor + dur_delta <= win_end:
+        slot_end = cursor + dur_delta
+        if cursor != planned_start and not _in_quiet_window(cursor, slot_end):
+            slot_start_utc = cursor.astimezone(UTC)
+            slot_end_utc = slot_end.astimezone(UTC)
+            if (min_start_utc is None or slot_start_utc >= min_start_utc) and not any(
+                b_start < slot_end_utc and b_end > slot_start_utc
+                for b_start, b_end in effective_busy
+            ):
+                valid_slots.append(cursor)
+        cursor += step
+
+    if not valid_slots:
+        return None
+
+    valid_slots.sort(key=lambda dt: (abs((dt - planned_start).total_seconds()), dt))
+    picked = tuple(dt.strftime("%H:%M") for dt in valid_slots[:MAX_RESCHEDULE_CANDIDATES])
+    return RescheduleSuggestion(
+        original_time=f"{hour:02d}:{minute:02d}",
+        candidates=picked,
+    )
 
 
 def build_calendar_unavailable_card() -> CoachCard:
@@ -159,9 +289,11 @@ class CalendarProjector:
         calendar_client: CalendarClient,
         *,
         notifier: CardNotifier | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._client = calendar_client
         self._notifier = notifier
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._user_locks: dict[str, asyncio.Lock] = {}
 
     def _lock_for_user(self, user_id: str) -> asyncio.Lock:
@@ -267,19 +399,29 @@ class CalendarProjector:
         desired_events: dict[str, tuple[CalendarEventInput, str]] = {}
         for offset in range(CALENDAR_WINDOW_DAYS):
             cur_date = today + timedelta(days=offset)
+            override = overrides_by_date.get(cur_date)
             day_plan = resolve_effective_day_from_plan(
                 workout_plan,
                 cur_date,
-                overrides_by_date.get(cur_date),
+                override,
                 active_plan_id=active_plan_id,
             )
             if day_plan is None:
                 continue
+            effective_time = (
+                override.start_time
+                if (
+                    override is not None
+                    and override.plan_id == active_plan_id
+                    and override.start_time
+                )
+                else preferred_time
+            )
             ev_input = _build_event_input(
                 local_date=cur_date,
                 daily=day_plan,
                 tz_name=tz_name,
-                preferred_time=preferred_time,
+                preferred_time=effective_time,
                 session_minutes=session_minutes,
                 workbook_url=workbook_url,
             )
@@ -398,6 +540,98 @@ class CalendarProjector:
                 entity_ids=removed_future_dates,
             )
             await session.commit()
+
+    async def suggest_reschedule_for_day(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        local_date: date,
+        *,
+        now_utc: datetime | None = None,
+    ) -> RescheduleSuggestion | None:
+        """查询用户当日主日历忙闲；若与训练时段冲突则返回 ≤2 个改期候选，无权限静默跳过。"""
+        if await is_capability_unavailable(session, user_id, "calendar"):
+            return None
+        if await is_capability_unavailable(session, user_id, "freebusy"):
+            return None
+
+        active_plan = await get_active_plan(session, user_id)
+        if active_plan is None or not active_plan.workout_plan:
+            return None
+        effective_day = await get_effective_day(
+            session,
+            user_id,
+            local_date,
+            active_plan=active_plan,
+        )
+        if effective_day is None:
+            return None
+
+        open_id = user_id.removeprefix("feishu_")
+        if not open_id:
+            return None
+
+        profile = await get_user_profile(session, user_id)
+        tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+        preferred_time = profile.preferred_training_time if profile else None
+        session_minutes = profile.session_minutes if profile else None
+
+        override = await get_daily_session_override(session, user_id, local_date)
+        planned_time = (
+            override.start_time
+            if (override is not None and override.plan_id == active_plan.id and override.start_time)
+            else preferred_time
+        )
+
+        tz = _resolve_tz(tz_name)
+        day_start_utc = datetime(
+            local_date.year, local_date.month, local_date.day, 0, 0, 0, tzinfo=tz
+        ).astimezone(UTC)
+        day_end_utc = datetime(
+            local_date.year, local_date.month, local_date.day, 23, 59, 59, tzinfo=tz
+        ).astimezone(UTC)
+
+        try:
+            busy_intervals = await self._client.query_freebusy(open_id, day_start_utc, day_end_utc)
+        except CapabilityUnavailable as exc:
+            logger.info("日历忙闲能力不可用，静默跳过改期建议: user_id=%s err=%s", user_id, exc)
+            await mark_capability_unavailable(
+                session,
+                user_id,
+                "freebusy",
+                notifier=None,
+                notice_card=None,
+            )
+            return None
+        except Exception:
+            logger.warning(
+                "查询日历忙闲异常（已忽略，不影响主流程）: user_id=%s date=%s",
+                user_id,
+                local_date.isoformat(),
+                exc_info=True,
+            )
+            return None
+
+        existing_event_map = await get_projection_map(
+            session,
+            user_id=user_id,
+            entity_type="calendar_event",
+            entity_id=local_date.isoformat(),
+            target=TARGET_CALENDAR_EVENT,
+        )
+        own_event_id = existing_event_map.target_id if existing_event_map is not None else None
+
+        effective_now = now_utc if now_utc is not None else self._clock()
+        return find_reschedule_candidates(
+            local_date=local_date,
+            tz_name=tz_name,
+            planned_time=planned_time,
+            session_minutes=session_minutes,
+            busy_intervals=busy_intervals,
+            own_event_id=own_event_id,
+            exclude_own_exact_match=existing_event_map is not None,
+            now_utc=effective_now,
+        )
 
     async def handle_sync_plan_job(self, session: AsyncSession, payload: dict[str, Any]) -> None:
         user_id = str(payload.get("user_id") or "").strip()

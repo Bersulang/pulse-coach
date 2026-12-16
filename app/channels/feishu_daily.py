@@ -2,7 +2,7 @@ import json
 from datetime import date
 from typing import Any
 
-from app.channels.base import CoachCard
+from app.channels.base import CoachCard, QuickAction
 from app.schemas.fitness import DailyWorkout, MuscleGroup
 from app.schemas.telemetry import BiometricInput
 
@@ -194,12 +194,20 @@ def build_morning_checkin_card(
     today_focus: str | None = None,
     values: dict[str, Any] | None = None,
     errors: list[str] | None = None,
+    reschedule_original_time: str | None = None,
+    reschedule_candidates: list[str] | tuple[str, ...] | None = None,
 ) -> CoachCard:
-    """构建晨间主动问候体征表单卡片（Card JSON 2.0 form 容器）。"""
+    """构建晨间主动问候体征表单卡片（Card JSON 2.0 form 容器，可选附日历冲突改期按钮）。"""
     vals = values or {}
     lines = ["早安！今天有训练安排，花 10 秒告诉我昨晚恢复情况，我来帮你确认今天是照常练还是微调："]
     if today_focus:
         lines.append(f"**今日计划重点：**{today_focus}")
+    candidates = [str(c).strip() for c in (reschedule_candidates or ()) if str(c).strip()][:2]
+    if reschedule_original_time and candidates:
+        cand_text = " 或 ".join(candidates)
+        lines.append(
+            f"⏰ 今天 **{reschedule_original_time}** 与你的日程冲突，改到 **{cand_text}**？"
+        )
     if errors:
         lines.append("**提交校验未通过，请检查：**\n" + "\n".join(f"- {e}" for e in errors))
     markdown_body = "\n\n".join(lines)
@@ -274,11 +282,75 @@ def build_morning_checkin_card(
             ],
         },
     ]
+    if reschedule_original_time and candidates:
+        for idx, cand_time in enumerate(candidates):
+            body_elements.append(
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": f"改到 {cand_time}"},
+                    "type": "default",
+                    "behaviors": [
+                        {
+                            "type": "callback",
+                            "value": {
+                                "action_id": "reschedule_today",
+                                "candidate_idx": idx,
+                            },
+                        }
+                    ],
+                }
+            )
     return CoachCard(
         title="早安状态签到 · 10 秒快速评估",
         theme="orange" if errors else "blue",
         markdown_body=markdown_body,
         body_elements=body_elements,
+    )
+
+
+def append_reschedule_to_readiness_card(
+    card: CoachCard,
+    *,
+    original_time: str,
+    candidates: tuple[str, ...] | list[str],
+) -> CoachCard:
+    """在准备度结果卡片中追加日历忙闲冲突提示与 ≤2 个候选改期按钮（value 仅带序号）。"""
+    valid_cands = [str(c).strip() for c in candidates if str(c).strip()][:2]
+    if not valid_cands:
+        return card
+    cand_text = " 或 ".join(valid_cands)
+    notice = f"⏰ 今天 **{original_time}** 与日程冲突，改到 **{cand_text}**？"
+    extra_actions = [
+        QuickAction(
+            label=f"改到 {cand_time}",
+            action_id="reschedule_today",
+            style="default",
+            payload={"candidate_idx": idx},
+        )
+        for idx, cand_time in enumerate(valid_cands)
+    ]
+    return CoachCard(
+        title=card.title,
+        theme=card.theme,
+        markdown_body=f"{card.markdown_body}\n\n{notice}",
+        actions=[*card.actions, *extra_actions],
+        body_elements=card.body_elements,
+    )
+
+
+def build_voice_guidance_card(reason: str | None = None) -> CoachCard:
+    """构建未配置 ASR 或语音转写失败时的友好指引卡片（零异常打断）。"""
+    lines: list[str] = []
+    if reason:
+        lines.append(reason)
+    lines.append(
+        "你可以在飞书里**长按语音按钮，选择「转文字发送」**；"
+        "或者联系部署者配置语音识别环境变量（`ASR_API_KEY` / `ASR_BASE_URL` / `ASR_MODEL`）。"
+    )
+    return CoachCard(
+        title="语音暂无法自动转写",
+        theme="blue",
+        markdown_body="\n\n".join(lines),
     )
 
 

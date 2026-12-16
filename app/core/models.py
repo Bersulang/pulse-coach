@@ -418,6 +418,7 @@ class DailySessionOverride(Base):
     mode: Mapped[str] = mapped_column(Text, nullable=False)
     original_day: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     adjusted_day: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    start_time: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(
         Text, nullable=False, default="readiness_auto", server_default=text("'readiness_auto'")
     )

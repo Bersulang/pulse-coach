@@ -1260,11 +1260,25 @@ async def upsert_daily_session_override(
     original_day: DailyWorkout,
     adjusted_day: DailyWorkout,
     source: str = "readiness_auto",
+    start_time: str | None = None,
+    update_start_time: bool = False,
 ) -> DailySessionOverride:
     """按 (user_id, local_date) 原子写入日级调课覆盖，并在同一事务内入队训练本/日历投影。"""
     now = datetime.now(UTC)
     original_dump = original_day.model_dump(mode="json")
     adjusted_dump = adjusted_day.model_dump(mode="json")
+    update_fields: dict[str, Any] = {
+        "plan_id": plan_id,
+        "plan_version": plan_version,
+        "mode": mode,
+        "original_day": original_dump,
+        "adjusted_day": adjusted_dump,
+        "source": source,
+        "updated_at": now,
+    }
+    if update_start_time:
+        update_fields["start_time"] = start_time
+
     stmt = (
         pg_insert(DailySessionOverride)
         .values(
@@ -1276,21 +1290,14 @@ async def upsert_daily_session_override(
             mode=mode,
             original_day=original_dump,
             adjusted_day=adjusted_dump,
+            start_time=start_time if update_start_time else None,
             source=source,
             created_at=now,
             updated_at=now,
         )
         .on_conflict_do_update(
             constraint="uq_daily_session_overrides_user_date",
-            set_={
-                "plan_id": plan_id,
-                "plan_version": plan_version,
-                "mode": mode,
-                "original_day": original_dump,
-                "adjusted_day": adjusted_dump,
-                "source": source,
-                "updated_at": now,
-            },
+            set_=update_fields,
         )
         .returning(DailySessionOverride)
     )
@@ -1321,6 +1328,66 @@ async def upsert_daily_session_override(
             entity_ref={
                 "user_id": user_id,
                 "entity_type": "daily_override",
+                "entity_id": local_date.isoformat(),
+            },
+            dedupe_key=f"calendar_sync_plan:{user_id}",
+        )
+    return row
+
+
+async def upsert_daily_start_time_override(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+    start_time: str,
+) -> DailySessionOverride | None:
+    """按自然日写入当日训练改期时间（不影响长期 preferred_training_time），同事务入队日历同步。"""
+    active_plan = await get_active_plan(session, user_id)
+    if active_plan is None or not active_plan.workout_plan:
+        return None
+
+    existing = await get_daily_session_override(session, user_id, local_date)
+    now = datetime.now(UTC)
+    if existing is not None and existing.plan_id == active_plan.id:
+        existing.start_time = start_time
+        existing.updated_at = now
+        await session.flush()
+        row = existing
+    else:
+        workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
+        template_day = next(
+            (
+                day
+                for day in workout_plan.weekly_schedule
+                if day.day_index == local_date.isoweekday()
+            ),
+            None,
+        )
+        if template_day is None:
+            return None
+        row = await upsert_daily_session_override(
+            session,
+            user_id=user_id,
+            local_date=local_date,
+            plan_id=active_plan.id,
+            plan_version=active_plan.plan_version,
+            mode="keep",
+            original_day=template_day,
+            adjusted_day=template_day,
+            source="calendar_reschedule",
+            start_time=start_time,
+            update_start_time=True,
+        )
+        return row
+
+    if _should_enqueue_calendar(user_id):
+        await enqueue_projection(
+            session,
+            job_type="calendar_sync_plan",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "daily_override_time",
                 "entity_id": local_date.isoformat(),
             },
             dedupe_key=f"calendar_sync_plan:{user_id}",

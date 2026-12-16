@@ -47,6 +47,7 @@ ProactiveNotifyFn = Callable[
 ]
 
 PreEveningReadbackFn = Callable[[AsyncSession, str, date], Awaitable[Any]]
+FreebusySuggesterFn = Callable[..., Awaitable[Any]]
 
 
 def _resolve_timezone(timezone_name: str) -> ZoneInfo:
@@ -209,6 +210,7 @@ async def _dispatch_proactive_event(
         )
 
     # 先占位再发送；返回 None / False 或抛错时立即删除占位键，保证下次可重试补发
+    send_result: str | bool | None = None
     if notify_fn is not None:
         try:
             send_result = await notify_fn(user_id, event_type, message, payload)
@@ -225,6 +227,25 @@ async def _dispatch_proactive_event(
             )
 
     await _finalize_proactive_cooldown(cooldown_key, event_type, message, payload)
+    # 07:30 晨间问候若附带忙闲改期候选，按发送卡片 message_id 缓存在服务端供回调安全取回
+    if (
+        event_type == "morning_checkin"
+        and isinstance(send_result, str)
+        and send_result
+        and payload.get("reschedule_candidates")
+    ):
+        async with AsyncSessionLocal() as cache_session:
+            await upsert_idempotent_response(
+                cache_session,
+                idempotency_key=f"feishu_reschedule_candidates:{send_result}",
+                event_type="feishu_reschedule_candidates",
+                snapshot={
+                    "local_date": payload.get("local_date"),
+                    "original_time": payload.get("reschedule_original_time"),
+                    "candidates": list(payload["reschedule_candidates"]),
+                },
+            )
+            await cache_session.commit()
     return HeartbeatEvent(
         user_id=user_id,
         event_type=event_type,
@@ -240,8 +261,9 @@ async def dispatch_morning_checkin(
     user_id: str,
     now_utc: datetime | None = None,
     notify_fn: ProactiveNotifyFn | None = None,
+    freebusy_suggester: FreebusySuggesterFn | None = None,
 ) -> HeartbeatEvent | None:
-    """晨间主动问候（07:30）：仅今日为训练日且尚无今日体征记录时发出问候表单卡。"""
+    """晨间主动问候（07:30）：仅今日为训练日且尚无今日体征记录时发出，按需附日历冲突改期建议。"""
     effective_now = _normalize_utc(now_utc)
     profile = await get_user_profile(session, user_id)
     tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
@@ -267,10 +289,30 @@ async def dispatch_morning_checkin(
         f"早安！今日训练安排：{effective_day.focus}。"
         "花 10 秒填写晨间状态签到，我来帮你确认今天是否需要微调。"
     )
-    payload = {
+    payload: dict[str, Any] = {
         "local_date": today.isoformat(),
         "today_focus": effective_day.focus,
     }
+    if freebusy_suggester is not None:
+        try:
+            suggestion = await freebusy_suggester(
+                session,
+                user_id,
+                today,
+                now_utc=effective_now,
+            )
+        except Exception:
+            logger.warning(
+                "07:30 晨间问候忙闲查询异常（已忽略）: user_id=%s date=%s",
+                user_id,
+                today.isoformat(),
+                exc_info=True,
+            )
+            suggestion = None
+        if suggestion is not None and getattr(suggestion, "candidates", None):
+            payload["reschedule_original_time"] = suggestion.original_time
+            payload["reschedule_candidates"] = list(suggestion.candidates)
+
     return await _dispatch_proactive_event(
         session,
         user_id=user_id,
@@ -608,6 +650,7 @@ def register_proactive_handlers(
     *,
     notify_fn: ProactiveNotifyFn,
     pre_evening_readback: PreEveningReadbackFn | None = None,
+    freebusy_suggester: FreebusySuggesterFn | None = None,
 ) -> None:
     """将进程内主动关怀任务（晨间问候 / 断更关怀 / 晚间卡片）注册到 OutboxWorker。"""
 
@@ -620,6 +663,7 @@ def register_proactive_handlers(
             user_id=user_id,
             now_utc=_parse_job_now_utc(payload),
             notify_fn=notify_fn,
+            freebusy_suggester=freebusy_suggester,
         )
         if evt is not None and evt.reason == "send_failed":
             raise RuntimeError("晨间主动问候卡片发送失败")

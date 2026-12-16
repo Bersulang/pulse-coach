@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             outbox_worker = OutboxWorker()
             wb_projector: WorkbookProjector | None = None
+            cal_projector: CalendarProjector | None = None
             if settings.feishu_workbook_enabled:
                 bitable_client = FeishuBitableClient(
                     app_id=settings.feishu_app_id,
@@ -58,6 +59,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 register_workbook_handlers(outbox_worker, wb_projector)
                 adapter.set_workbook_projector(wb_projector)
                 app.state.workbook_projector = wb_projector
+            if settings.feishu_calendar_enabled:
+                cal_client = FeishuCalendarClient(
+                    app_id=settings.feishu_app_id,
+                    app_secret=feishu_secret,
+                )
+                cal_projector = CalendarProjector(cal_client, notifier=adapter.send_card)
+                register_calendar_handlers(outbox_worker, cal_projector)
+                adapter.set_calendar_projector(cal_projector)
+                app.state.calendar_projector = cal_projector
 
             async def _send_proactive_via_feishu(
                 uid: str,
@@ -83,15 +93,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 pre_evening_readback=(
                     wb_projector.readback_day if wb_projector is not None else None
                 ),
+                freebusy_suggester=(
+                    cal_projector.suggest_reschedule_for_day if cal_projector is not None else None
+                ),
             )
-            if settings.feishu_calendar_enabled:
-                cal_client = FeishuCalendarClient(
-                    app_id=settings.feishu_app_id,
-                    app_secret=feishu_secret,
-                )
-                cal_projector = CalendarProjector(cal_client, notifier=adapter.send_card)
-                register_calendar_handlers(outbox_worker, cal_projector)
-                app.state.calendar_projector = cal_projector
             if settings.feishu_pin_enabled:
                 pin_client = FeishuPinClient(adapter)
                 pin_projector = PinProjector(pin_client)

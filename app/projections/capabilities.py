@@ -16,7 +16,7 @@ from app.core.repository import (
 
 logger = logging.getLogger(__name__)
 
-CapabilityName = Literal["calendar", "pin"]
+CapabilityName = Literal["calendar", "pin", "freebusy"]
 CardNotifier = Callable[[str, CoachCard], Awaitable[str | None]]
 
 ENTITY_TYPE_CAPABILITY = "capability"

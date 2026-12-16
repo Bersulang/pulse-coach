@@ -16,8 +16,10 @@ from app.agent.plan_session import (
 )
 from app.channels.base import CoachCard, QuickAction
 from app.channels.feishu_daily import (
+    append_reschedule_to_readiness_card,
     build_evening_check_card,
     build_morning_checkin_card,
+    build_voice_guidance_card,
     format_daily_workout_summary,
     parse_evening_rpe_form,
     parse_morning_checkin_form,
@@ -37,6 +39,7 @@ from app.channels.feishu_onboarding import (
     parse_onboarding_form,
     parse_parq_form,
 )
+from app.common.exceptions import AppException, ErrorCode
 from app.core.daily_adapt import run_daily_adapt_service
 from app.core.database import AsyncSessionLocal
 from app.core.diet_service import confirm_meal_service
@@ -61,6 +64,7 @@ from app.core.repository import (
     save_idempotent_response,
     update_thread_run_status,
     upsert_daily_session_override,
+    upsert_daily_start_time_override,
     upsert_idempotent_response,
     upsert_user_profile,
 )
@@ -69,6 +73,12 @@ from app.projections.outbox import enqueue_projection
 from app.schemas.diet import MealConfirmRequest, MealEstimatePreview
 from app.schemas.fitness import DailyWorkout, DietPlan, UserProfile, WorkoutPlan
 from app.schemas.telemetry import OverrideMode
+from app.tools.asr import (
+    AsrNotConfiguredError,
+    is_asr_configured,
+    transcribe_audio,
+    validate_audio_limits,
+)
 from app.tools.readiness import compute_daily_override
 from app.tools.safety import evaluate_safety_triage
 
@@ -371,6 +381,8 @@ def build_proactive_card(
         return build_morning_checkin_card(
             local_date_str=str(meta.get("local_date") or "") or None,
             today_focus=str(meta.get("today_focus") or "") or None,
+            reschedule_original_time=str(meta.get("reschedule_original_time") or "") or None,
+            reschedule_candidates=meta.get("reschedule_candidates"),
         )
     if event_type == "evening_check":
         return build_evening_check_card(
@@ -599,6 +611,7 @@ class FeishuChannelAdapter:
         is_sandbox: bool = False,
         plan_graph: Any | None = None,
         workbook_projector: Any | None = None,
+        calendar_projector: Any | None = None,
     ) -> None:
         import lark_oapi as lark
 
@@ -608,6 +621,7 @@ class FeishuChannelAdapter:
         self.is_sandbox = is_sandbox
         self._plan_graph = plan_graph
         self._workbook_projector = workbook_projector
+        self._calendar_projector = calendar_projector
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._client = (
             lark.Client.builder()
@@ -620,6 +634,10 @@ class FeishuChannelAdapter:
     def set_workbook_projector(self, projector: Any | None) -> None:
         """注入训练本投影器（供「练完了」与「同步训练记录」菜单立即执行回读）。"""
         self._workbook_projector = projector
+
+    def set_calendar_projector(self, projector: Any | None) -> None:
+        """注入飞书日历投影器（供晨间问候与准备度卡查询日历忙闲改期建议）。"""
+        self._calendar_projector = projector
 
     def _get_plan_graph(self) -> Any:
         graph = getattr(self, "_plan_graph", None)
@@ -795,8 +813,35 @@ class FeishuChannelAdapter:
             )
             return False
 
+    def _download_file_sync(self, message_id: str, file_key: str) -> bytes | None:
+        from lark_oapi.api.im.v1 import GetMessageResourceRequest
+
+        request = (
+            GetMessageResourceRequest.builder()
+            .message_id(message_id)
+            .file_key(file_key)
+            .type("file")
+            .build()
+        )
+        response = self._client.im.v1.message_resource.get(request)
+        if not response.success() or response.file is None:
+            logger.warning(
+                "飞书下载语音文件资源失败: message_id=%s code=%s msg=%s",
+                message_id,
+                response.code,
+                response.msg,
+            )
+            return None
+        return response.file.read()
+
     async def download_image_resource(self, message_id: str, image_key: str) -> bytes | None:
         return await asyncio.to_thread(self._download_image_sync, message_id, image_key)
+
+    async def download_audio_resource(self, message_id: str, file_key: str) -> bytes | None:
+        return await asyncio.to_thread(self._download_file_sync, message_id, file_key)
+
+    async def _transcribe_audio(self, audio_bytes: bytes) -> str:
+        return await transcribe_audio(audio_bytes)
 
     async def _cache_diet_preview(self, card_message_id: str, payload: dict[str, Any]) -> None:
         """将完整餐食预览明细按卡片 message_id 写入幂等表，供回调按钮服务端取回。"""
@@ -910,8 +955,10 @@ class FeishuChannelAdapter:
         message_id: str,
         text: str,
         image_key: str | None = None,
+        audio_file_key: str | None = None,
+        audio_duration_ms: int | None = None,
     ) -> CoachReply | None:
-        """遵循 ADR-13 3 秒瞬时 ACK 铁律：去重 → 表情/占位卡 → 建档/调整/教练路由。"""
+        """遵循 ADR-13 3 秒瞬时 ACK 铁律：去重 → 表情/占位卡 → 语音转写 → 建档/调整/教练路由。"""
         if not is_allowed_feishu_sender(open_id, self.owner_open_id):
             logger.info("忽略非主人白名单飞书消息: open_id=%s", open_id)
             return None
@@ -929,9 +976,94 @@ class FeishuChannelAdapter:
             return None
 
         user_id = f"feishu_{open_id}"
+        voice_echo_prefix: str | None = None
 
+        # 语音消息：表情 ACK → 时长/大小校验 → ASR 转写 → 回显并复用完整文本路由
+        if audio_file_key:
+            try:
+                await self.add_message_reaction(message_id, FEISHU_IMAGE_ACK_EMOJI)
+            except Exception:
+                logger.warning(
+                    "语音表情回复异常（已忽略）: message_id=%s",
+                    message_id,
+                    exc_info=True,
+                )
+
+            duration_err = validate_audio_limits(duration_ms=audio_duration_ms)
+            if duration_err:
+                reject_card = CoachCard(
+                    title="语音暂不支持处理",
+                    theme="orange",
+                    markdown_body=duration_err,
+                )
+                await self.send_card(open_id, reject_card)
+                return CoachReply(intent="help", text=duration_err)
+
+            audio_bytes = await self.download_audio_resource(message_id, audio_file_key)
+            size_err = validate_audio_limits(audio_bytes=audio_bytes or b"")
+            if size_err or audio_bytes is None:
+                err_msg = size_err or "语音下载失败，请稍后重试或直接发文字告诉我。"
+                reject_card = CoachCard(
+                    title="语音暂不支持处理",
+                    theme="orange",
+                    markdown_body=err_msg,
+                )
+                await self.send_card(open_id, reject_card)
+                return CoachReply(intent="help", text=err_msg)
+
+            if not is_asr_configured():
+                guide_card = build_voice_guidance_card()
+                await self.send_card(open_id, guide_card)
+                return CoachReply(intent="help", text=guide_card.markdown_body)
+
+            try:
+                transcript = (await self._transcribe_audio(audio_bytes)).strip()
+            except AppException as exc:
+                if exc.error == ErrorCode.SSRF_BLOCKED:
+                    err_detail = exc.detail or exc.error.message
+                    logger.warning("ASR 端点被 SSRF 白名单拦截: %s", err_detail)
+                    blocked_card = CoachCard(
+                        title="语音识别配置未通过安全校验",
+                        theme="orange",
+                        markdown_body=(
+                            f"{err_detail}。\n\n"
+                            "请在飞书里长按语音按钮选择「转文字发送」，"
+                            "或联系部署者修正 ASR_BASE_URL。"
+                        ),
+                    )
+                    await self.send_card(open_id, blocked_card)
+                    return CoachReply(intent="help", text=blocked_card.markdown_body)
+                logger.warning("语音转写失败（降级指引）: message_id=%s err=%s", message_id, exc)
+                guide_card = build_voice_guidance_card("刚刚语音识别未能成功。")
+                await self.send_card(open_id, guide_card)
+                return CoachReply(intent="help", text=guide_card.markdown_body)
+            except AsrNotConfiguredError:
+                guide_card = build_voice_guidance_card()
+                await self.send_card(open_id, guide_card)
+                return CoachReply(intent="help", text=guide_card.markdown_body)
+            except Exception:
+                logger.warning("语音转写异常（降级指引）: message_id=%s", message_id, exc_info=True)
+                guide_card = build_voice_guidance_card("刚刚语音识别遇到临时异常。")
+                await self.send_card(open_id, guide_card)
+                return CoachReply(intent="help", text=guide_card.markdown_body)
+
+            if not transcript:
+                guide_card = build_voice_guidance_card("没有听清这段语音的内容。")
+                await self.send_card(open_id, guide_card)
+                return CoachReply(intent="help", text=guide_card.markdown_body)
+
+            voice_echo_prefix = f"我听到的是：{transcript}"
+            text = transcript
+            placeholder_id = await self.send_card(
+                open_id,
+                CoachCard(
+                    title="正在处理语音消息",
+                    theme="blue",
+                    markdown_body=f"{voice_echo_prefix}\n\n正在为你分析处理...",
+                ),
+            )
         # 图片消息：用表情回复取代占位卡片（失败不影响主流程），完成后发送新卡片
-        if image_key:
+        elif image_key:
             try:
                 await self.add_message_reaction(message_id, FEISHU_IMAGE_ACK_EMOJI)
             except Exception:
@@ -940,7 +1072,7 @@ class FeishuChannelAdapter:
                     message_id,
                     exc_info=True,
                 )
-            placeholder_id: str | None = None
+            placeholder_id = None
         else:
             placeholder_id = await self.send_card(open_id, build_processing_card())
 
@@ -964,6 +1096,7 @@ class FeishuChannelAdapter:
                 if text.strip() == "重新同步日历":
                     async with AsyncSessionLocal() as session:
                         await clear_capability_unavailable(session, user_id, "calendar")
+                        await clear_capability_unavailable(session, user_id, "freebusy")
                         await enqueue_projection(
                             session,
                             job_type="calendar_sync_plan",
@@ -1055,6 +1188,14 @@ class FeishuChannelAdapter:
                 title="处理暂未完成",
                 theme="orange",
                 markdown_body=reply.text,
+            )
+
+        if voice_echo_prefix and final_card.body_elements is None:
+            final_card = CoachCard(
+                title=final_card.title,
+                theme=final_card.theme,
+                markdown_body=f"> {voice_echo_prefix}\n\n{final_card.markdown_body}",
+                actions=final_card.actions,
             )
 
         if placeholder_id:
@@ -1891,8 +2032,110 @@ class FeishuChannelAdapter:
                 card_payload=enriched_res.model_dump(mode="json"),
             )
             result_card = build_coach_reply_card(reply, workbook_url=workbook_url)
+
+            # M3c: 若今日为训练日且未完赛，查询日历忙闲，有冲突时追加 ≤2 个改期候选按钮
+            cal_projector = getattr(self, "_calendar_projector", None)
+            if cal_projector is not None and not daily_res.already_completed_today:
+                async with AsyncSessionLocal() as fb_session:
+                    suggestion = await cal_projector.suggest_reschedule_for_day(
+                        fb_session,
+                        user_id,
+                        daily_res.local_date,
+                    )
+                    if suggestion is not None and suggestion.candidates:
+                        await upsert_idempotent_response(
+                            fb_session,
+                            idempotency_key=f"feishu_reschedule_candidates:{open_message_id}",
+                            event_type="feishu_reschedule_candidates",
+                            snapshot={
+                                "local_date": daily_res.local_date.isoformat(),
+                                "original_time": suggestion.original_time,
+                                "candidates": list(suggestion.candidates),
+                            },
+                        )
+                        await fb_session.commit()
+                        result_card = append_reschedule_to_readiness_card(
+                            result_card,
+                            original_time=suggestion.original_time,
+                            candidates=suggestion.candidates,
+                        )
+
             await self.update_card(open_message_id, result_card)
             return result_card
+
+        # --- M3c 日历忙闲冲突：点击候选时段改期（仅改当天，不改长期偏好时间） ---
+        if action_id == "reschedule_today":
+            reschedule_action_key = f"feishu_reschedule_action:{open_message_id}"
+            raw_idx = (value or {}).get("candidate_idx")
+            try:
+                candidate_idx = int(raw_idx) if raw_idx is not None else -1
+            except (TypeError, ValueError):
+                candidate_idx = -1
+
+            async with AsyncSessionLocal() as session:
+                if await get_idempotent_response(session, reschedule_action_key) is not None:
+                    return None
+
+                cached = await get_idempotent_response(
+                    session,
+                    f"feishu_reschedule_candidates:{open_message_id}",
+                )
+                candidates = (
+                    cached.get("candidates")
+                    if isinstance(cached, dict) and isinstance(cached.get("candidates"), list)
+                    else []
+                )
+                if not isinstance(cached, dict) or not (0 <= candidate_idx < len(candidates)):
+                    expired_card = CoachCard(
+                        title="改期建议已失效",
+                        theme="orange",
+                        markdown_body="该卡片的改期候选已过期，请直接查看飞书日历或等待下次提醒。",
+                    )
+                    await self.update_card(open_message_id, expired_card)
+                    return expired_card
+
+                chosen_time = str(candidates[candidate_idx]).strip()
+                raw_date_str = str(cached.get("local_date") or "").strip()
+                profile = await get_user_profile(session, user_id)
+                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                try:
+                    target_d = date.fromisoformat(raw_date_str) if raw_date_str else None
+                except ValueError:
+                    target_d = None
+                local_date = resolve_local_date(tz_name, target_d)
+
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=reschedule_action_key,
+                    event_type="feishu_reschedule_action",
+                    snapshot={
+                        "action_id": action_id,
+                        "local_date": local_date.isoformat(),
+                        "chosen_time": chosen_time,
+                    },
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+
+                await upsert_daily_start_time_override(
+                    session,
+                    user_id=user_id,
+                    local_date=local_date,
+                    start_time=chosen_time,
+                )
+                await session.commit()
+
+            moved_card = CoachCard(
+                title="今日训练时间已调整",
+                theme="green",
+                markdown_body=(
+                    f"已改到 **{chosen_time}**"
+                    f"（仅调整 {local_date.isoformat()} 当天训练日程，长期偏好时间保持不变）。"
+                ),
+            )
+            await self.update_card(open_message_id, moved_card)
+            return moved_card
 
         # --- M3a 晚间卡片：「练完了」提交 RPE 打卡 ---
         if action_id == "evening_workout_done":
@@ -2305,6 +2548,8 @@ def _build_feishu_event_handler(
         raw_content = event.message.content or ""
         text = ""
         image_key: str | None = None
+        audio_file_key: str | None = None
+        audio_duration_ms: int | None = None
 
         if msg_type == "text":
             text = extract_text_from_feishu_content(raw_content)
@@ -2313,6 +2558,17 @@ def _build_feishu_event_handler(
                 parsed = json.loads(raw_content)
                 if isinstance(parsed, dict) and isinstance(parsed.get("image_key"), str):
                     image_key = parsed["image_key"]
+            except json.JSONDecodeError:
+                pass
+        elif msg_type == "audio":
+            try:
+                parsed = json.loads(raw_content)
+                if isinstance(parsed, dict):
+                    if isinstance(parsed.get("file_key"), str):
+                        audio_file_key = parsed["file_key"]
+                    raw_dur = parsed.get("duration")
+                    if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool):
+                        audio_duration_ms = int(raw_dur)
             except json.JSONDecodeError:
                 pass
         else:
@@ -2324,6 +2580,8 @@ def _build_feishu_event_handler(
                 message_id=message_id,
                 text=text,
                 image_key=image_key,
+                audio_file_key=audio_file_key,
+                audio_duration_ms=audio_duration_ms,
             ),
             loop,
         )
