@@ -18,5 +18,22 @@ services:
       timeout: 3s
       retries: 10
 
+  # 常驻教练服务（HTTP + 飞书长连接 + 进程内调度器）。仅在 `--profile app` 时启动，
+  # 本地开发只需要数据库时直接 `docker compose up -d` 即可。
+  coach:
+    profiles: ["app"]
+    build: .
+    container_name: pulse-coach-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # 容器内通过服务名访问数据库，覆盖 .env 中面向本机开发的 localhost 地址
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/pulse_coach
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:7860:7860"
+
 volumes:
   pg_data:

@@ -1,11 +1,11 @@
 # Pulse-Coach
 
-开源、循证（Evidence-Based）、可 **\$0/月自托管** 的个人云端主动式 AI 健身与营养动态教练（**飞书机器人 + FastAPI + LangGraph + PostgreSQL**）。
+开源、循证（Evidence-Based）、**每人自部署**的个人主动式 AI 健身与营养动态教练（**飞书机器人 + FastAPI + LangGraph + PostgreSQL**）。
 
 以 **Agent 编排层工程可靠性与架构深度** 为核心目标，模拟「队医风控 + 体能教练 + 运动营养师 + 生理监测员」协同团队，用确定性代码驯服概率性模型，避免纯 Prompt 直出导致的伤病违规、热量幻觉与文献伪造；并以 **飞书单聊天窗口 + Card JSON 2.0 交互卡片 + 主动式心跳关怀** 交付接近真人的私人跟练体验。
 
 > - 完整架构设计与 ADR 记录（v2.0）：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
-> - 零成本（\$0/月）飞书个人自托管指南：[docs/FEISHU_DEPLOY.md](./docs/FEISHU_DEPLOY.md)
+> - 飞书私人教练自部署指南：[docs/FEISHU_DEPLOY.md](./docs/FEISHU_DEPLOY.md)
 
 ---
 
@@ -47,16 +47,16 @@
 - **Agent 编排**：LangGraph (`Send` / `defer` / `interrupt` / `Command`) · LangChain OpenAI
 - **消息渠道**：飞书开放平台 `lark-oapi`（WebSocket 长连接 + Card JSON 2.0）
 - **数据与迁移**：PostgreSQL 16（本地 Docker / Neon Free）· SQLAlchemy 2.0 (async) · psycopg3 (`psycopg[binary,pool]`) · Alembic · `langgraph-checkpoint-postgres`
-- **免费部署与调度**：Docker（Hugging Face Spaces Free 2C/16G）· GitHub Actions Cron
+- **部署与调度**：Docker Compose（家用常开设备，服务 + PostgreSQL）· 进程内调度器（无需外部定时任务）
 - **工程工具链**：`uv` · `ruff` · `pytest` · `pytest-asyncio`
 
 ---
 
 ## 快速开始
 
-### 方式 A：\$0/月云端部署飞书个人教练（推荐日常使用）
+### 方式 A：自部署飞书私人教练（推荐日常使用）
 
-无需购买服务器或域名，按 [docs/FEISHU_DEPLOY.md](./docs/FEISHU_DEPLOY.md) 约 10 分钟即可完成 **Neon + Hugging Face Spaces + 飞书长连接 + GitHub Actions 心跳 + iPhone 快捷指令** 全套上线。
+无需公网域名，按 [docs/FEISHU_DEPLOY.md](./docs/FEISHU_DEPLOY.md) 在家里常开的设备上用 `docker compose --profile app up -d` 运行，飞书通过长连接与服务通信。
 
 ### 方式 B：本地开发运行
 
@@ -97,7 +97,7 @@ uv run pytest -v
 
 | 分组 | 方法与路径 | 说明 |
 | :--- | :--- | :--- |
-| **健康检查** | `GET /` | 服务健康检查（含 HF Spaces 探活） |
+| **健康检查** | `GET /` | 服务健康检查 |
 | **Phase 1 主规划** | `POST /api/v1/plans/generate` | 发起或续写主规划编排（解耦式 SSE 流式推送，支持 BYOK；需 Bearer 鉴权） |
 | **Phase 1 主规划** | `GET /api/v1/agent/threads/{thread_id}/state` | 断线恢复与 Checkpointer 最新快照查询（防 IDOR + TTL） |
 | **Phase 1 主规划** | `POST /api/v1/agent/threads/{thread_id}/approve` | HITL 审批恢复（乐观锁校验 → `Command(resume)` → 原子落库） |
@@ -122,7 +122,7 @@ uv run pytest -v
 ```text
 pulse-coach/
 ├── .github/workflows/
-│   └── heartbeat.yml              # GitHub Actions 免费定时心跳与 HF Space 保活
+│   └── heartbeat.yml              # 可选：外部定时心跳（仅部署在会休眠的平台时需要）
 ├── docs/
 │   ├── ARCHITECTURE.md            # 系统架构与工业级设计基线 (v2.0)
 │   ├── FEISHU_DEPLOY.md           # 零成本（$0/月）飞书自托管分步部署指南
@@ -146,7 +146,7 @@ pulse-coach/
 │   │   └── graphs/                # PlanGenerationGraph / VisionDietPipeline / AdaptiveLoops
 │   └── routers/                   # plans.py / diet.py / telemetry.py 三大业务路由
 ├── tests/                         # 单元测试与真库 PostgreSQL 端到端集成测试（30 项全绿）
-├── Dockerfile                     # Hugging Face Spaces Free Docker 镜像（UID 1000 / 7860）
+├── Dockerfile                     # 服务镜像（非 root UID 1000 / 端口 7860）
 ├── docker-compose.yml             # 本地 PostgreSQL 16 容器编排
 ├── .env.example                   # 环境变量配置模板
 └── pyproject.toml                 # uv 依赖、ruff 与 pytest 配置

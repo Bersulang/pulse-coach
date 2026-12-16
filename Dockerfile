@@ -1,4 +1,4 @@
-# Pulse-Coach 零成本部署镜像（原生兼容 Hugging Face Spaces Free Docker 2C/16G 与任意 Docker 宿主）
+# Pulse-Coach 服务镜像（docker compose --profile app 使用，也可在任意 Docker 宿主运行）
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # 安装官方 uv 二进制（用于按 uv.lock 确定性安装生产依赖）
 COPY --from=ghcr.io/astral-sh/uv:0.7.12 /uv /uvx /usr/local/bin/
 
-# Hugging Face Spaces 规范：使用非 root 用户（UID 1000）运行容器进程
+# 使用非 root 用户（UID 1000）运行容器进程
 RUN useradd -m -u 1000 appuser
 WORKDIR /app
 
