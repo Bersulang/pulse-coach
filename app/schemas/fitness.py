@@ -128,6 +128,11 @@ class UserProfile(BaseModel):
     session_minutes: int | None = Field(
         default=None, ge=10, le=180, description="单次可用训练时长（分钟）"
     )
+    preferred_training_time: str | None = Field(
+        default=None,
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description="偏好训练开始时间（本地时间 HH:MM，为空默认 19:00）",
+    )
     baseline_sleep_hours: float | None = Field(
         default=None, ge=3, le=14, description="基线睡眠时长（小时）"
     )

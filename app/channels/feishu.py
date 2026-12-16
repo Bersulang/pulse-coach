@@ -46,6 +46,8 @@ from app.core.repository import (
     upsert_idempotent_response,
     upsert_user_profile,
 )
+from app.projections.capabilities import clear_capability_unavailable
+from app.projections.outbox import enqueue_projection
 from app.schemas.diet import MealConfirmRequest, MealEstimatePreview
 from app.schemas.fitness import DietPlan, UserProfile, WorkoutPlan
 from app.tools.safety import evaluate_safety_triage
@@ -863,6 +865,35 @@ class FeishuChannelAdapter:
                         draft=draft,
                         placeholder_id=placeholder_id,
                     )
+
+                if text.strip() == "重新同步日历":
+                    async with AsyncSessionLocal() as session:
+                        await clear_capability_unavailable(session, user_id, "calendar")
+                        await enqueue_projection(
+                            session,
+                            job_type="calendar_sync_plan",
+                            entity_ref={
+                                "user_id": user_id,
+                                "entity_type": "active_plan",
+                                "entity_id": "manual_resync",
+                            },
+                            dedupe_key=f"calendar_sync_plan:{user_id}",
+                        )
+                        await session.commit()
+                    reply = CoachReply(
+                        intent="help",
+                        text="已重置飞书日历状态并重新触发同步，未来 14 天训练日程将在后台写入。",
+                    )
+                    resync_card = CoachCard(
+                        title="已触发重新同步日历",
+                        theme="green",
+                        markdown_body=reply.text,
+                    )
+                    if placeholder_id:
+                        await self.update_card(placeholder_id, resync_card)
+                    else:
+                        await self.send_card(open_id, resync_card)
+                    return reply
 
                 if is_explicit_rebuild_text(text):
                     triage = evaluate_safety_triage(raw_text=text)

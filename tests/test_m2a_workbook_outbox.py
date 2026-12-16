@@ -1235,8 +1235,7 @@ async def test_m2a_worker_idle_sleep_commit_wakeup_and_rollback_no_wakeup() -> N
 
     worker = _CountingWorker(
         handlers={"test_wake_job": _ok_handler},
-        max_idle_seconds=1800,
-        daily_check_interval_seconds=600,
+        max_idle_seconds=3600,
         enable_daily_scheduler=True,
     )
 

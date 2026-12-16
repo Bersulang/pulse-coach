@@ -127,24 +127,76 @@ async def enqueue_projection(
         event.listen(sync_session, "after_rollback", _on_after_rollback, once=True)
 
 
-def _resolve_user_local_date_str(tz_name: str, now_utc: datetime) -> str:
+def _resolve_tz(tz_name: str) -> ZoneInfo:
     key = (tz_name or "").strip() or "Asia/Shanghai"
     try:
-        tz = ZoneInfo(key)
+        return ZoneInfo(key)
     except (ZoneInfoNotFoundError, ValueError, KeyError):
-        tz = ZoneInfo("Asia/Shanghai")
-    return now_utc.astimezone(tz).date().isoformat()
+        return ZoneInfo("Asia/Shanghai")
+
+
+def compute_next_daily_trigger_utc(
+    user_tz_cache: dict[str, tuple[str, bool, bool]],
+    now_utc: datetime,
+    *,
+    include_monday_pin: bool = True,
+) -> datetime | None:
+    """计算所有相关用户中最早的下一次日级触发点（当地 00:05 与周一 08:00），返回 UTC 时间。"""
+    if not user_tz_cache:
+        return None
+
+    earliest: datetime | None = None
+    for _uid, (tz_name, has_active_plan, _has_workbook) in user_tz_cache.items():
+        tz = _resolve_tz(tz_name)
+        local_now = now_utc.astimezone(tz)
+
+        # 触发点 A：用户本地次日（或今日尚未到达的）00:05（滚动同步 + 滚动清理）
+        today_0005 = datetime(local_now.year, local_now.month, local_now.day, 0, 5, tzinfo=tz)
+        if local_now < today_0005:
+            next_daily_local = today_0005
+        else:
+            tomorrow = local_now.date() + timedelta(days=1)
+            next_daily_local = datetime(
+                tomorrow.year, tomorrow.month, tomorrow.day, 0, 5, tzinfo=tz
+            )
+        daily_utc = next_daily_local.astimezone(UTC)
+        if earliest is None or daily_utc < earliest:
+            earliest = daily_utc
+
+        # 触发点 B：用户本地周一 08:00（本周课表置顶刷新）
+        if include_monday_pin and has_active_plan:
+            if local_now.weekday() == 0:
+                today_0800 = datetime(
+                    local_now.year, local_now.month, local_now.day, 8, 0, tzinfo=tz
+                )
+                if local_now < today_0800:
+                    next_mon_local = today_0800
+                else:
+                    next_mon = local_now.date() + timedelta(days=7)
+                    next_mon_local = datetime(
+                        next_mon.year, next_mon.month, next_mon.day, 8, 0, tzinfo=tz
+                    )
+            else:
+                days_ahead = 7 - local_now.weekday()
+                next_mon = local_now.date() + timedelta(days=days_ahead)
+                next_mon_local = datetime(
+                    next_mon.year, next_mon.month, next_mon.day, 8, 0, tzinfo=tz
+                )
+            mon_utc = next_mon_local.astimezone(UTC)
+            if earliest is None or mon_utc < earliest:
+                earliest = mon_utc
+
+    return earliest
 
 
 class OutboxWorker:
-    """进程内 Outbox Worker：PG FOR UPDATE SKIP LOCKED 领取、指数退避与日级调度。"""
+    """进程内 Outbox Worker：PG FOR UPDATE SKIP LOCKED 领取、指数退避与按触发点日级调度。"""
 
     def __init__(
         self,
         *,
         handlers: dict[str, JobHandler] | None = None,
         max_idle_seconds: float | None = None,
-        daily_check_interval_seconds: float | None = None,
         lock_timeout_seconds: int | None = None,
         max_attempts: int | None = None,
         base_backoff_seconds: int = 30,
@@ -157,11 +209,6 @@ class OutboxWorker:
             if max_idle_seconds is not None
             else float(settings.outbox_max_idle_seconds)
         )
-        self.daily_check_interval_seconds = (
-            daily_check_interval_seconds
-            if daily_check_interval_seconds is not None
-            else float(settings.outbox_daily_check_interval_seconds)
-        )
         self.lock_timeout_seconds = (
             lock_timeout_seconds
             if lock_timeout_seconds is not None
@@ -173,7 +220,9 @@ class OutboxWorker:
         self.base_backoff_seconds = base_backoff_seconds
         self.enable_daily_scheduler = enable_daily_scheduler
         self._clock = clock or (lambda: datetime.now(UTC))
-        self._last_daily_check_at: datetime | None = None
+        self._user_tz_cache: dict[str, tuple[str, bool, bool]] = {}
+        self._next_daily_trigger_utc: datetime | None = None
+        self._cache_initialized = False
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -306,111 +355,219 @@ class OutboxWorker:
             await done_session.commit()
         return True
 
+    async def refresh_user_timezone_cache(
+        self,
+        *,
+        now_utc: datetime | None = None,
+    ) -> dict[str, tuple[str, bool, bool]]:
+        """刷新内存中相关飞书用户的时区与能力集合缓存，并重算下一次日级触发点。"""
+        current = now_utc or self._clock()
+        async with AsyncSessionLocal() as session:
+            cache = await self._load_user_timezone_cache(session)
+        self._user_tz_cache = cache
+        self._next_daily_trigger_utc = compute_next_daily_trigger_utc(
+            cache,
+            current,
+            include_monday_pin="pin_refresh" in self._handlers,
+        )
+        self._cache_initialized = True
+        return dict(cache)
+
+    async def _load_user_timezone_cache(
+        self,
+        session: AsyncSession,
+    ) -> dict[str, tuple[str, bool, bool]]:
+        plan_users = set(
+            (
+                await session.execute(
+                    select(ActivePlan.user_id).where(
+                        ActivePlan.status == "active",
+                        ActivePlan.user_id.like("feishu_%"),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        wb_users = set(
+            (
+                await session.execute(
+                    select(FeishuWorkbook.user_id).where(FeishuWorkbook.user_id.like("feishu_%"))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        target_users = sorted(plan_users | wb_users)
+        if not target_users:
+            return {}
+
+        profiles = {
+            row.user_id: row.timezone
+            for row in (
+                await session.execute(
+                    select(UserProfileModel).where(UserProfileModel.user_id.in_(target_users))
+                )
+            )
+            .scalars()
+            .all()
+        }
+        return {
+            uid: (profiles.get(uid, "Asia/Shanghai"), uid in plan_users, uid in wb_users)
+            for uid in target_users
+        }
+
     async def enqueue_daily_workbook_jobs(self, *, now_utc: datetime | None = None) -> int:
-        """进程内轻量日级调度：按用户本地时区每天入队一次 14 天课表滚动与滚动清理任务。"""
-        current = now_utc or datetime.now(UTC)
+        """进程内按触发点日级调度：刷新用户时区缓存，对已到达 00:05 / 周一 08:00 的用户入队。"""
+        current = now_utc or self._clock()
         enqueued = 0
 
         async with AsyncSessionLocal() as session:
-            plan_users = set(
-                (
-                    await session.execute(
-                        select(ActivePlan.user_id).where(
-                            ActivePlan.status == "active",
-                            ActivePlan.user_id.like("feishu_%"),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            wb_users = set(
-                (
-                    await session.execute(
-                        select(FeishuWorkbook.user_id).where(
-                            FeishuWorkbook.user_id.like("feishu_%")
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            target_users = sorted(plan_users | wb_users)
-            if not target_users:
-                return 0
+            cache = await self._load_user_timezone_cache(session)
+            self._user_tz_cache = cache
+            self._cache_initialized = True
 
-            profiles = {
-                row.user_id: row.timezone
-                for row in (
-                    await session.execute(
-                        select(UserProfileModel).where(UserProfileModel.user_id.in_(target_users))
-                    )
-                )
-                .scalars()
-                .all()
-            }
-
-            for user_id in target_users:
-                local_date_str = _resolve_user_local_date_str(
-                    profiles.get(user_id, "Asia/Shanghai"),
-                    current,
+            for user_id, (tz_name, has_active_plan, has_workbook) in cache.items():
+                tz = _resolve_tz(tz_name)
+                local_now = current.astimezone(tz)
+                local_date = local_now.date()
+                local_date_str = local_date.isoformat()
+                today_0005 = datetime(
+                    local_date.year, local_date.month, local_date.day, 0, 5, tzinfo=tz
                 )
 
-                # 1. 每日 14 天训练日志滚动窗口同步
-                if user_id in plan_users and "workbook_sync_plan" in self._handlers:
-                    sync_claim = (
-                        pg_insert(EventIdempotencyLog)
-                        .values(
-                            idempotency_key=f"outbox_daily_sync:{user_id}:{local_date_str}",
-                            event_type="outbox_daily_sync",
-                            response_snapshot={"local_date": local_date_str},
+                if local_now >= today_0005:
+                    # 1. 每日 14 天训练日志滚动窗口同步
+                    if has_active_plan and "workbook_sync_plan" in self._handlers:
+                        sync_claim = (
+                            pg_insert(EventIdempotencyLog)
+                            .values(
+                                idempotency_key=f"outbox_daily_sync:{user_id}:{local_date_str}",
+                                event_type="outbox_daily_sync",
+                                response_snapshot={"local_date": local_date_str},
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[EventIdempotencyLog.idempotency_key]
+                            )
+                            .returning(EventIdempotencyLog.idempotency_key)
                         )
-                        .on_conflict_do_nothing(
-                            index_elements=[EventIdempotencyLog.idempotency_key]
-                        )
-                        .returning(EventIdempotencyLog.idempotency_key)
-                    )
-                    if (await session.execute(sync_claim)).scalar_one_or_none() is not None:
-                        await enqueue_projection(
-                            session,
-                            job_type="workbook_sync_plan",
-                            entity_ref={
-                                "user_id": user_id,
-                                "entity_type": "active_plan",
-                                "entity_id": "daily_roll",
-                            },
-                            dedupe_key=f"workbook_sync_plan:{user_id}",
-                        )
-                        enqueued += 1
+                        if (await session.execute(sync_claim)).scalar_one_or_none() is not None:
+                            await enqueue_projection(
+                                session,
+                                job_type="workbook_sync_plan",
+                                entity_ref={
+                                    "user_id": user_id,
+                                    "entity_type": "active_plan",
+                                    "entity_id": "daily_roll",
+                                },
+                                dedupe_key=f"workbook_sync_plan:{user_id}",
+                            )
+                            enqueued += 1
 
-                # 2. 每日滚动清理（12 个月 / 6 个月 / 1900 行预警）
-                if user_id in wb_users and "workbook_prune" in self._handlers:
-                    prune_claim = (
-                        pg_insert(EventIdempotencyLog)
-                        .values(
-                            idempotency_key=f"outbox_daily_prune:{user_id}:{local_date_str}",
-                            event_type="outbox_daily_prune",
-                            response_snapshot={"local_date": local_date_str},
+                    # 2. 每日 14 天训练日历滚动窗口同步
+                    if (
+                        has_active_plan
+                        and "calendar_sync_plan" in self._handlers
+                        and settings.feishu_calendar_enabled
+                    ):
+                        cal_claim = (
+                            pg_insert(EventIdempotencyLog)
+                            .values(
+                                idempotency_key=f"outbox_daily_cal:{user_id}:{local_date_str}",
+                                event_type="outbox_daily_cal",
+                                response_snapshot={"local_date": local_date_str},
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[EventIdempotencyLog.idempotency_key]
+                            )
+                            .returning(EventIdempotencyLog.idempotency_key)
                         )
-                        .on_conflict_do_nothing(
-                            index_elements=[EventIdempotencyLog.idempotency_key]
+                        if (await session.execute(cal_claim)).scalar_one_or_none() is not None:
+                            await enqueue_projection(
+                                session,
+                                job_type="calendar_sync_plan",
+                                entity_ref={
+                                    "user_id": user_id,
+                                    "entity_type": "active_plan",
+                                    "entity_id": "daily_roll",
+                                },
+                                dedupe_key=f"calendar_sync_plan:{user_id}",
+                            )
+                            enqueued += 1
+
+                    # 3. 每日滚动清理（12 个月 / 6 个月 / 1900 行预警）
+                    if has_workbook and "workbook_prune" in self._handlers:
+                        prune_claim = (
+                            pg_insert(EventIdempotencyLog)
+                            .values(
+                                idempotency_key=f"outbox_daily_prune:{user_id}:{local_date_str}",
+                                event_type="outbox_daily_prune",
+                                response_snapshot={"local_date": local_date_str},
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[EventIdempotencyLog.idempotency_key]
+                            )
+                            .returning(EventIdempotencyLog.idempotency_key)
                         )
-                        .returning(EventIdempotencyLog.idempotency_key)
+                        if (await session.execute(prune_claim)).scalar_one_or_none() is not None:
+                            await enqueue_projection(
+                                session,
+                                job_type="workbook_prune",
+                                entity_ref={
+                                    "user_id": user_id,
+                                    "entity_type": "workbook",
+                                    "entity_id": local_date_str,
+                                },
+                                dedupe_key=f"workbook_prune:{user_id}",
+                            )
+                            enqueued += 1
+
+                # 4. 每周一 08:00（本地时间）置顶本周课表刷新
+                if (
+                    has_active_plan
+                    and "pin_refresh" in self._handlers
+                    and settings.feishu_pin_enabled
+                    and local_now.weekday() == 0
+                ):
+                    today_0800 = datetime(
+                        local_date.year, local_date.month, local_date.day, 8, 0, tzinfo=tz
                     )
-                    if (await session.execute(prune_claim)).scalar_one_or_none() is not None:
-                        await enqueue_projection(
-                            session,
-                            job_type="workbook_prune",
-                            entity_ref={
-                                "user_id": user_id,
-                                "entity_type": "workbook",
-                                "entity_id": local_date_str,
-                            },
-                            dedupe_key=f"workbook_prune:{user_id}",
+                    if local_now >= today_0800:
+                        iso_y, iso_w, _ = local_date.isocalendar()
+                        iso_week_str = f"{iso_y}-W{iso_w:02d}"
+                        pin_claim = (
+                            pg_insert(EventIdempotencyLog)
+                            .values(
+                                idempotency_key=f"outbox_monday_pin:{user_id}:{iso_week_str}",
+                                event_type="outbox_monday_pin",
+                                response_snapshot={"iso_week": iso_week_str},
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[EventIdempotencyLog.idempotency_key]
+                            )
+                            .returning(EventIdempotencyLog.idempotency_key)
                         )
-                        enqueued += 1
+                        if (await session.execute(pin_claim)).scalar_one_or_none() is not None:
+                            await enqueue_projection(
+                                session,
+                                job_type="pin_refresh",
+                                entity_ref={
+                                    "user_id": user_id,
+                                    "entity_type": "weekly_plan",
+                                    "entity_id": iso_week_str,
+                                    "trigger": "monday_weekly",
+                                },
+                                dedupe_key=f"pin_refresh:{user_id}",
+                            )
+                            enqueued += 1
 
             await session.commit()
+
+        self._next_daily_trigger_utc = compute_next_daily_trigger_utc(
+            self._user_tz_cache,
+            current,
+            include_monday_pin="pin_refresh" in self._handlers,
+        )
         return enqueued
 
     async def _next_pending_run_after(self) -> datetime | None:
@@ -420,15 +577,12 @@ class OutboxWorker:
             return (await session.execute(stmt)).scalar_one_or_none()
 
     async def compute_idle_sleep_seconds(self, *, now: datetime | None = None) -> float:
-        """计算按需睡眠时长：取下一个 pending 任务、下一次日级调度与 max_idle_seconds 的最小值。"""
+        """计算按需睡眠时长：取下一 pending 任务、下一日级触发点与 max_idle_seconds 的最小值。"""
         current = now or self._clock()
         candidates: list[float] = [max(0.05, float(self.max_idle_seconds))]
 
-        if self.enable_daily_scheduler and self._last_daily_check_at is not None:
-            next_daily = self._last_daily_check_at + timedelta(
-                seconds=self.daily_check_interval_seconds
-            )
-            candidates.append(max(0.05, (next_daily - current).total_seconds()))
+        if self.enable_daily_scheduler and self._next_daily_trigger_utc is not None:
+            candidates.append(max(0.05, (self._next_daily_trigger_utc - current).total_seconds()))
 
         next_run_after = await self._next_pending_run_after()
         if next_run_after is not None:
@@ -436,14 +590,17 @@ class OutboxWorker:
 
         return min(candidates)
 
-    async def _wait_for_wakeup_or_timeout(self, timeout_seconds: float) -> None:
+    async def _wait_for_wakeup_or_timeout(self, timeout_seconds: float) -> bool:
+        """等待唤醒事件或超时；被业务唤醒事件打断时返回 True，超时或停机返回 False。"""
         wakeup = get_outbox_wakeup_event()
-        if self._stop_event.is_set() or wakeup.is_set():
-            return
+        if self._stop_event.is_set():
+            return False
+        if wakeup.is_set():
+            return True
         stop_task = asyncio.create_task(self._stop_event.wait())
         wake_task = asyncio.create_task(wakeup.wait())
         try:
-            _, pending = await asyncio.wait(
+            done, pending = await asyncio.wait(
                 {stop_task, wake_task},
                 timeout=max(0.05, timeout_seconds),
                 return_when=asyncio.FIRST_COMPLETED,
@@ -452,6 +609,7 @@ class OutboxWorker:
                 task.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
+            return wake_task in done and not self._stop_event.is_set()
         except asyncio.CancelledError:
             stop_task.cancel()
             wake_task.cancel()
@@ -459,18 +617,22 @@ class OutboxWorker:
 
     async def _run_loop(self) -> None:
         wakeup = get_outbox_wakeup_event()
+        woken_by_business = False
         while not self._stop_event.is_set():
             # 在排空队列前先清零唤醒事件，防止处理结束与进入睡眠之间发生丢失唤醒
             wakeup.clear()
             try:
                 now = self._clock()
-                if self.enable_daily_scheduler and (
-                    self._last_daily_check_at is None
-                    or (now - self._last_daily_check_at).total_seconds()
-                    >= self.daily_check_interval_seconds
-                ):
-                    await self.enqueue_daily_workbook_jobs(now_utc=now)
-                    self._last_daily_check_at = now
+                if self.enable_daily_scheduler:
+                    if not self._cache_initialized or (
+                        self._next_daily_trigger_utc is not None
+                        and now >= self._next_daily_trigger_utc
+                    ):
+                        await self.enqueue_daily_workbook_jobs(now_utc=now)
+                        self._cache_initialized = True
+                    elif woken_by_business:
+                        # 业务提交唤醒后刷新内存中的用户与时区缓存（不重复跑未到点的日级调度）
+                        await self.refresh_user_timezone_cache(now_utc=now)
 
                 while not self._stop_event.is_set():
                     processed = await self.process_one(now=self._clock())
@@ -479,7 +641,10 @@ class OutboxWorker:
             except Exception:
                 logger.exception("Outbox Worker 轮询周期发生异常")
 
-            if self._stop_event.is_set() or wakeup.is_set():
+            if self._stop_event.is_set():
+                break
+            if wakeup.is_set():
+                woken_by_business = True
                 continue
 
             try:
@@ -488,7 +653,7 @@ class OutboxWorker:
                 logger.exception("计算 Outbox 空闲睡眠时长失败，回退至 max_idle_seconds")
                 sleep_secs = max(0.05, float(self.max_idle_seconds))
 
-            await self._wait_for_wakeup_or_timeout(sleep_secs)
+            woken_by_business = await self._wait_for_wakeup_or_timeout(sleep_secs)
 
     def start(self) -> asyncio.Task[None]:
         """启动后台轮询协程。"""

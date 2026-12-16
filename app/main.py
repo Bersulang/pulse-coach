@@ -11,7 +11,11 @@ from app.common.exceptions import register_exception_handlers
 from app.core.config import settings
 from app.core.database import configure_windows_event_loop, engine, postgres_checkpointer
 from app.projections.bitable_client import FeishuBitableClient
+from app.projections.calendar import CalendarProjector, register_calendar_handlers
+from app.projections.calendar_client import FeishuCalendarClient
 from app.projections.outbox import OutboxWorker
+from app.projections.pin import PinProjector, register_pin_handlers
+from app.projections.pin_client import FeishuPinClient
 from app.projections.workbook import WorkbookProjector, register_workbook_handlers
 from app.routers import diet_router, plans_router, telemetry_router
 
@@ -38,16 +42,35 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 adapter,
                 owner_open_id=settings.feishu_owner_open_id,
             )
-            if settings.feishu_workbook_enabled:
-                bitable_client = FeishuBitableClient(
-                    app_id=settings.feishu_app_id,
-                    app_secret=feishu_secret,
-                )
-                projector = WorkbookProjector(bitable_client, notifier=adapter.send_card)
+            any_projection_enabled = (
+                settings.feishu_workbook_enabled
+                or settings.feishu_calendar_enabled
+                or settings.feishu_pin_enabled
+            )
+            if any_projection_enabled:
                 outbox_worker = OutboxWorker()
-                register_workbook_handlers(outbox_worker, projector)
+                if settings.feishu_workbook_enabled:
+                    bitable_client = FeishuBitableClient(
+                        app_id=settings.feishu_app_id,
+                        app_secret=feishu_secret,
+                    )
+                    wb_projector = WorkbookProjector(bitable_client, notifier=adapter.send_card)
+                    register_workbook_handlers(outbox_worker, wb_projector)
+                    app.state.workbook_projector = wb_projector
+                if settings.feishu_calendar_enabled:
+                    cal_client = FeishuCalendarClient(
+                        app_id=settings.feishu_app_id,
+                        app_secret=feishu_secret,
+                    )
+                    cal_projector = CalendarProjector(cal_client, notifier=adapter.send_card)
+                    register_calendar_handlers(outbox_worker, cal_projector)
+                    app.state.calendar_projector = cal_projector
+                if settings.feishu_pin_enabled:
+                    pin_client = FeishuPinClient(adapter)
+                    pin_projector = PinProjector(pin_client)
+                    register_pin_handlers(outbox_worker, pin_projector)
+                    app.state.pin_projector = pin_projector
                 outbox_worker.start()
-                app.state.workbook_projector = projector
                 app.state.outbox_worker = outbox_worker
         try:
             yield

@@ -36,11 +36,12 @@ class Settings(BaseSettings):
     feishu_enable_ws: bool = False
     cron_secret: SecretStr = SecretStr("")
 
-    # M2a 多维表格「训练本」投影与进程内 Outbox Worker 配置
+    # M2a / M2b 飞书投影（训练本 / 日历 / 置顶课表）与进程内 Outbox Worker 配置
     feishu_workbook_enabled: bool = True
+    feishu_calendar_enabled: bool = True
+    feishu_pin_enabled: bool = True
     outbox_poll_interval_seconds: float = 5.0
-    outbox_max_idle_seconds: int = 1800
-    outbox_daily_check_interval_seconds: int = 600
+    outbox_max_idle_seconds: int = 3600
     outbox_lock_timeout_seconds: int = 300
     outbox_max_attempts: int = 5
 

@@ -69,6 +69,7 @@ class UserProfilePatch(BaseModel):
     training_level: TrainingLevel | None = None
     activity_level: Literal["sedentary", "light", "moderate", "active"] | None = None
     session_minutes: int | None = Field(default=None, ge=10, le=180)
+    preferred_training_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     baseline_sleep_hours: float | None = Field(default=None, ge=3, le=14)
     stress_level: Literal["low", "medium", "high"] | None = None
     dietary_restrictions: list[DietaryRestrictionTag] | None = None
