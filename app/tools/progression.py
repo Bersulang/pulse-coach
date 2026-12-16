@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from app.schemas.fitness import GoalPolicy, UserProfile
+from app.schemas.fitness import GoalPolicy, UserProfile, WorkoutPlan
 from app.schemas.telemetry import ProgressionAction, WeeklyAdaptResult
 
 MIN_HISTORY_DAYS_FOR_TDEE = 14
@@ -14,6 +14,8 @@ MIN_FINE_DIET_RATE = 0.70
 MAX_WEEKLY_TDEE_DELTA_KCAL = 150.0
 MIN_MEANINGFUL_TDEE_DELTA_KCAL = 50.0
 KCAL_PER_KG_BODYWEIGHT = 7700.0
+BODYWEIGHT_REPS_PROGRESSION_CAP = 4
+BODYWEIGHT_ADVANCE_NOTE = "已达次数上限，建议更换更进阶的徒手变式动作"
 
 _WEEK_LOOKBACK_DAYS = 7
 _EMA_LOOKBACK_DAYS = 21
@@ -32,6 +34,17 @@ def _to_float(value: Any) -> float | None:
     if isinstance(value, (int, float, Decimal)):
         numeric = float(value)
         return None if math.isnan(numeric) else numeric
+    return None
+
+
+def _to_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (float, Decimal)):
+        numeric = float(value)
+        return None if math.isnan(numeric) else int(numeric)
     return None
 
 
@@ -65,16 +78,23 @@ def _evaluate_training_progression(
     workout_logs: Sequence[Any],
     *,
     consecutive_deficit_weeks: int,
-) -> tuple[ProgressionAction, str]:
-    """独立于饮食稀疏度的训练双渐进与减载决策（豁免 skipped_recovery 惩罚）。"""
-    valid_logs = [log for log in workout_logs if _get_field(log, "status") != "skipped_recovery"]
-    skipped_recovery_count = len(workout_logs) - len(valid_logs)
+) -> tuple[ProgressionAction, str, int, int, float | None]:
+    """独立于饮食稀疏度的训练双渐进与减载决策（skipped 与 skipped_recovery 均不计失败）。"""
+    skipped_recovery_count = sum(
+        1 for log in workout_logs if _get_field(log, "status") == "skipped_recovery"
+    )
+    skipped_count = sum(1 for log in workout_logs if _get_field(log, "status") == "skipped")
+    valid_logs = [
+        log
+        for log in workout_logs
+        if _get_field(log, "status") not in ("skipped_recovery", "skipped")
+    ]
     valid_sessions = len(valid_logs)
 
     rpe_values = [
         rpe for log in valid_logs if (rpe := _to_float(_get_field(log, "rpe_score"))) is not None
     ]
-    avg_rpe = (sum(rpe_values) / len(rpe_values)) if rpe_values else None
+    avg_rpe = round(sum(rpe_values) / len(rpe_values), 1) if rpe_values else None
 
     total_checks = 0
     failed_checks = 0
@@ -91,17 +111,21 @@ def _evaluate_training_progression(
                 failed_checks += 1
 
     failed_rate = (failed_checks / total_checks) if total_checks > 0 else 0.0
-    exempt_note = (
-        f"（已豁免 {skipped_recovery_count} 次 skipped_recovery 恢复课）"
-        if skipped_recovery_count > 0
-        else ""
-    )
+    note_parts: list[str] = []
+    if skipped_recovery_count > 0:
+        note_parts.append(f"已豁免 {skipped_recovery_count} 次 skipped_recovery 恢复课")
+    if skipped_count > 0:
+        note_parts.append(f"本周跳过 {skipped_count} 次")
+    exempt_note = f"（{'，'.join(note_parts)}）" if note_parts else ""
 
     if consecutive_deficit_weeks > 8 and avg_rpe is not None and avg_rpe >= 8.5:
         return (
             "diet_break",
             f"已连续减脂 {consecutive_deficit_weeks} 周且近周平均 RPE={avg_rpe:.1f} ≥ 8.5，"
             f"建议插入 1 周 Diet Break 并维持训练质量{exempt_note}。",
+            valid_sessions,
+            skipped_count,
+            avg_rpe,
         )
 
     if (avg_rpe is not None and avg_rpe >= 9.5) or (valid_sessions >= 4 and failed_rate >= 0.5):
@@ -111,6 +135,9 @@ def _evaluate_training_progression(
             f"检测到过度疲劳或连续未达标（有效课次 {valid_sessions}，{rpe_desc}，"
             f"未达标率 {failed_rate:.0%}），触发 Deload 减载周：训练容量 -30%、负重 -10%"
             f"{exempt_note}。",
+            valid_sessions,
+            skipped_count,
+            avg_rpe,
         )
 
     if valid_sessions >= 2 and (avg_rpe is None or avg_rpe <= 8.0) and failed_rate <= 0.15:
@@ -120,13 +147,128 @@ def _evaluate_training_progression(
             f"训练稳定达标（有效课次 {valid_sessions}，{rpe_desc}，"
             f"达标率 {1.0 - failed_rate:.0%}），执行双渐进超负荷：下周优先增加次数或加重 2.5%~5%"
             f"{exempt_note}。",
+            valid_sessions,
+            skipped_count,
+            avg_rpe,
         )
 
     return (
         "maintain",
         f"当前有效训练课次 {valid_sessions}，建议下周维持现有负荷与容量继续巩固动作质量"
         f"{exempt_note}。",
+        valid_sessions,
+        skipped_count,
+        avg_rpe,
     )
+
+
+def apply_weekly_progress_to_plan(
+    workout_plan: WorkoutPlan,
+    workout_logs: Sequence[Any],
+    *,
+    evaluated_date: date,
+) -> tuple[WorkoutPlan, list[str]]:
+    """根据近 7 天 workout_logs.sets_detail 为每个达标动作计算下周目标并写回周模板。"""
+    week_start = evaluated_date - timedelta(days=_WEEK_LOOKBACK_DAYS - 1)
+    by_exercise: dict[str, list[Any]] = defaultdict(list)
+
+    for log in workout_logs:
+        status = _get_field(log, "status")
+        if status in ("skipped", "skipped_recovery"):
+            continue
+        log_date = _to_date(_get_field(log, "local_date"))
+        if log_date is not None and not (week_start <= log_date <= evaluated_date):
+            continue
+        for item in _get_field(log, "sets_detail") or []:
+            ex_id = str(_get_field(item, "exercise_id") or "").strip()
+            if ex_id:
+                by_exercise[ex_id].append(item)
+
+    changes: list[str] = []
+    updated_days = []
+    for day in workout_plan.weekly_schedule:
+        new_exercises = []
+        for ex in day.exercises:
+            entries = by_exercise.get(ex.exercise_id)
+            if (
+                not entries
+                or ex.reps_max is None
+                or not all(bool(_get_field(e, "hit_target", False)) for e in entries)
+            ):
+                new_exercises.append(ex.model_copy(deep=True))
+                continue
+
+            reps_values = [_to_int(_get_field(e, "reps_completed")) for e in entries]
+            # 缺少 reps_completed（仅有完成状态、无次数记录）不足以支持双渐进，保持不变
+            if any(r is None for r in reps_values):
+                new_exercises.append(ex.model_copy(deep=True))
+                continue
+
+            completed_reps = [r for r in reps_values if r is not None]
+            if ex.reps_min is not None and any(r < ex.reps_min for r in completed_reps):
+                new_exercises.append(ex.model_copy(deep=True))
+                continue
+
+            all_reached_max = all(r >= ex.reps_max for r in completed_reps)
+            weights = [
+                w
+                for e in entries
+                if (w := _to_float(_get_field(e, "weight_kg"))) is not None and w > 0.0
+            ]
+            if weights:
+                last_weight = weights[-1]
+                if all_reached_max:
+                    raw_next = last_weight * 1.025
+                    rounded_half = round(raw_next * 2.0) / 2.0
+                    next_weight = min(500.0, max(last_weight + 0.5, rounded_half))
+                    next_weight = round(next_weight, 1)
+                    new_ex = ex.model_copy(
+                        deep=True,
+                        update={"target_weight_kg": next_weight, "target_note": None},
+                    )
+                    changes.append(f"{ex.name}：{last_weight:g} kg → {next_weight:g} kg")
+                    new_exercises.append(new_ex)
+                else:
+                    hold_note = f"保持 {last_weight:g} kg，先把每组做到 {ex.reps_max} 次再加重"
+                    new_ex = ex.model_copy(
+                        deep=True,
+                        update={"target_note": hold_note},
+                    )
+                    changes.append(f"{ex.name}：{hold_note}")
+                    new_exercises.append(new_ex)
+            else:
+                if not all_reached_max:
+                    new_exercises.append(ex.model_copy(deep=True))
+                    continue
+                base_max = ex.base_reps_max if ex.base_reps_max is not None else ex.reps_max
+                if (
+                    ex.reps_max + 1 > base_max + BODYWEIGHT_REPS_PROGRESSION_CAP
+                    or ex.reps_max >= 50
+                ):
+                    new_ex = ex.model_copy(
+                        deep=True,
+                        update={
+                            "base_reps_max": base_max,
+                            "target_note": BODYWEIGHT_ADVANCE_NOTE,
+                        },
+                    )
+                    changes.append(f"{ex.name}：已达次数上限，建议换进阶动作")
+                    new_exercises.append(new_ex)
+                else:
+                    next_reps_max = ex.reps_max + 1
+                    new_ex = ex.model_copy(
+                        deep=True,
+                        update={
+                            "reps_max": next_reps_max,
+                            "base_reps_max": base_max,
+                        },
+                    )
+                    changes.append(f"{ex.name}：目标次数上限 {ex.reps_max} → {next_reps_max}")
+                    new_exercises.append(new_ex)
+        updated_days.append(day.model_copy(deep=True, update={"exercises": new_exercises}))
+
+    updated_plan = workout_plan.model_copy(deep=True, update={"weekly_schedule": updated_days})
+    return updated_plan, changes
 
 
 def _desired_weekly_kg_delta(policy: GoalPolicy, ref_weight_kg: float) -> float:
@@ -157,7 +299,13 @@ def evaluate_weekly_adaptation(
     consecutive_deficit_weeks: int = 0,
 ) -> WeeklyAdaptResult:
     """0-Token 周级自适应复盘：训练双渐进决策 + 三重抗噪门控 EMA TDEE 校准。"""
-    progression_action, progression_summary = _evaluate_training_progression(
+    (
+        progression_action,
+        progression_summary,
+        completed_sessions,
+        skipped_sessions,
+        avg_rpe,
+    ) = _evaluate_training_progression(
         workout_logs,
         consecutive_deficit_weeks=consecutive_deficit_weeks,
     )
@@ -201,6 +349,19 @@ def evaluate_weekly_adaptation(
     tdee_adjusted = False
     new_tdee_target = prev_tdee
     tdee_reason: str
+    weekly_weight_delta_kg: float | None = None
+
+    ordered_dates = sorted(ema_weights_by_date)
+    daily_weights = [
+        (d, sum(ema_weights_by_date[d]) / len(ema_weights_by_date[d])) for d in ordered_dates
+    ]
+    if len(daily_weights) >= 2:
+        ema_series_preview = compute_ema([w for _, w in daily_weights])
+        span_days_preview = (daily_weights[-1][0] - daily_weights[0][0]).days
+        weekly_weight_delta_kg = round(
+            (ema_series_preview[-1] - ema_series_preview[0]) / max(span_days_preview / 7.0, 1.0),
+            2,
+        )
 
     if progression_action == "diet_break":
         if policy.calorie_delta_pct < 0 and (1.0 + policy.calorie_delta_pct) > 0:
@@ -294,4 +455,8 @@ def evaluate_weekly_adaptation(
         progression_action=progression_action,
         progression_summary=progression_summary,
         summary_message=f"{progression_summary} {tdee_reason}",
+        completed_sessions=completed_sessions,
+        skipped_sessions=skipped_sessions,
+        avg_rpe=avg_rpe,
+        weekly_weight_delta_kg=weekly_weight_delta_kg,
     )

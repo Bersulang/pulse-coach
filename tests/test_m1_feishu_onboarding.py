@@ -664,7 +664,11 @@ async def test_m1_bot_menu_dispatch_whitelist_and_existing_plan_guard() -> None:
         wr_card = await adapter.handle_bot_menu_async(
             open_id=open_id, event_key="menu_weekly_review"
         )
-        assert wr_card is not None and "即将开放" in wr_card.title and "M4" in wr_card.markdown_body
+        assert (
+            wr_card is not None
+            and "暂无可复盘计划" in wr_card.title
+            and "完成建档并确认方案" in wr_card.markdown_body
+        )
 
         # 2. 为用户写入生效计划 -> menu_today_plan 返回今日课表；普通文字不拉进建档
         profile = UserProfile(

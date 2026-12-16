@@ -141,6 +141,12 @@ _PROACTIVE_DAILY_TRIGGERS: tuple[tuple[int, int, str, str], ...] = (
     (21, 0, "proactive_evening_check", "outbox_proactive_evening"),
 )
 
+_PROACTIVE_WEEKLY_REVIEW_JOB = "proactive_weekly_review"
+_PROACTIVE_WEEKLY_REVIEW_IDEM_PREFIX = "outbox_proactive_weekly"
+_PROACTIVE_WEEKLY_REVIEW_WEEKDAY = 6  # Sunday
+_PROACTIVE_WEEKLY_REVIEW_HOUR = 20
+_PROACTIVE_WEEKLY_REVIEW_MINUTE = 0
+
 
 def _next_local_time_utc(local_now: datetime, tz: ZoneInfo, hour: int, minute: int) -> datetime:
     """计算指定本地时分（HH:MM）下一次到达时的 UTC 时间戳。"""
@@ -158,6 +164,33 @@ def _next_local_time_utc(local_now: datetime, tz: ZoneInfo, hour: int, minute: i
     return candidate.astimezone(UTC)
 
 
+def _next_local_weekday_time_utc(
+    local_now: datetime,
+    tz: ZoneInfo,
+    weekday: int,
+    hour: int,
+    minute: int,
+) -> datetime:
+    """计算指定本地星期（0=周一..6=周日）与时分下一次到达时的 UTC 时间戳。"""
+    if local_now.weekday() == weekday:
+        today_target = datetime(
+            local_now.year,
+            local_now.month,
+            local_now.day,
+            hour,
+            minute,
+            tzinfo=tz,
+        )
+        if local_now < today_target:
+            return today_target.astimezone(UTC)
+        next_date = local_now.date() + timedelta(days=7)
+    else:
+        days_ahead = (weekday - local_now.weekday()) % 7
+        next_date = local_now.date() + timedelta(days=days_ahead)
+    candidate = datetime(next_date.year, next_date.month, next_date.day, hour, minute, tzinfo=tz)
+    return candidate.astimezone(UTC)
+
+
 def compute_next_daily_trigger_utc(
     user_tz_cache: dict[str, tuple[str, bool, bool]],
     now_utc: datetime,
@@ -165,7 +198,7 @@ def compute_next_daily_trigger_utc(
     include_monday_pin: bool = True,
     include_proactive: bool = False,
 ) -> datetime | None:
-    """计算所有相关用户最早的下一次日级触发点（00:05 / 周一 08:00 / 可选 07:30·12:00·21:00）。"""
+    """计算相关用户最早的下一次触发点（00:05 / 周一 08:00 / 可选 07:30·12:00·21:00·周日 20:00）。"""
     if not user_tz_cache:
         return None
 
@@ -181,33 +214,25 @@ def compute_next_daily_trigger_utc(
 
         # 触发点 B：用户本地周一 08:00（本周课表置顶刷新）
         if include_monday_pin and has_active_plan:
-            if local_now.weekday() == 0:
-                today_0800 = datetime(
-                    local_now.year, local_now.month, local_now.day, 8, 0, tzinfo=tz
-                )
-                if local_now < today_0800:
-                    next_mon_local = today_0800
-                else:
-                    next_mon = local_now.date() + timedelta(days=7)
-                    next_mon_local = datetime(
-                        next_mon.year, next_mon.month, next_mon.day, 8, 0, tzinfo=tz
-                    )
-            else:
-                days_ahead = 7 - local_now.weekday()
-                next_mon = local_now.date() + timedelta(days=days_ahead)
-                next_mon_local = datetime(
-                    next_mon.year, next_mon.month, next_mon.day, 8, 0, tzinfo=tz
-                )
-            mon_utc = next_mon_local.astimezone(UTC)
+            mon_utc = _next_local_weekday_time_utc(local_now, tz, 0, 8, 0)
             if earliest is None or mon_utc < earliest:
                 earliest = mon_utc
 
-        # 触发点 C：用户本地主动关怀时间点（07:30 晨间问候 / 12:00 断更检查 / 21:00 晚间卡片）
+        # 触发点 C：用户本地主动关怀时间点（07:30 / 12:00 / 21:00 与周日 20:00 周复盘）
         if include_proactive and has_active_plan:
             for hour, minute, _job_type, _idem_prefix in _PROACTIVE_DAILY_TRIGGERS:
                 trig_utc = _next_local_time_utc(local_now, tz, hour, minute)
                 if earliest is None or trig_utc < earliest:
                     earliest = trig_utc
+            sun_utc = _next_local_weekday_time_utc(
+                local_now,
+                tz,
+                _PROACTIVE_WEEKLY_REVIEW_WEEKDAY,
+                _PROACTIVE_WEEKLY_REVIEW_HOUR,
+                _PROACTIVE_WEEKLY_REVIEW_MINUTE,
+            )
+            if earliest is None or sun_utc < earliest:
+                earliest = sun_utc
 
     return earliest
 
@@ -379,7 +404,9 @@ class OutboxWorker:
         return True
 
     def _has_proactive_handlers(self) -> bool:
-        return any(job_type in self._handlers for _, _, job_type, _ in _PROACTIVE_DAILY_TRIGGERS)
+        return _PROACTIVE_WEEKLY_REVIEW_JOB in self._handlers or any(
+            job_type in self._handlers for _, _, job_type, _ in _PROACTIVE_DAILY_TRIGGERS
+        )
 
     async def refresh_user_timezone_cache(
         self,
@@ -655,6 +682,50 @@ class OutboxWorker:
                                         "now_utc": current.isoformat(),
                                     },
                                     dedupe_key=f"{job_type}:{user_id}",
+                                )
+                                enqueued += 1
+
+                    # 6. 进程内周日复盘触发点（当地周日 20:00）
+                    if (
+                        _PROACTIVE_WEEKLY_REVIEW_JOB in self._handlers
+                        and local_now.weekday() == _PROACTIVE_WEEKLY_REVIEW_WEEKDAY
+                    ):
+                        sun_2000 = datetime(
+                            local_date.year,
+                            local_date.month,
+                            local_date.day,
+                            _PROACTIVE_WEEKLY_REVIEW_HOUR,
+                            _PROACTIVE_WEEKLY_REVIEW_MINUTE,
+                            tzinfo=tz,
+                        )
+                        if local_now >= sun_2000:
+                            weekly_claim = (
+                                pg_insert(EventIdempotencyLog)
+                                .values(
+                                    idempotency_key=(
+                                        f"{_PROACTIVE_WEEKLY_REVIEW_IDEM_PREFIX}:"
+                                        f"{user_id}:{local_date_str}"
+                                    ),
+                                    event_type=_PROACTIVE_WEEKLY_REVIEW_IDEM_PREFIX,
+                                    response_snapshot={"local_date": local_date_str},
+                                )
+                                .on_conflict_do_nothing(
+                                    index_elements=[EventIdempotencyLog.idempotency_key]
+                                )
+                                .returning(EventIdempotencyLog.idempotency_key)
+                            )
+                            if (
+                                await session.execute(weekly_claim)
+                            ).scalar_one_or_none() is not None:
+                                await enqueue_projection(
+                                    session,
+                                    job_type=_PROACTIVE_WEEKLY_REVIEW_JOB,
+                                    entity_ref={
+                                        "user_id": user_id,
+                                        "local_date": local_date_str,
+                                        "now_utc": current.isoformat(),
+                                    },
+                                    dedupe_key=f"{_PROACTIVE_WEEKLY_REVIEW_JOB}:{user_id}",
                                 )
                                 enqueued += 1
 

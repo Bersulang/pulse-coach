@@ -20,6 +20,7 @@ from app.channels.feishu_daily import (
     build_evening_check_card,
     build_morning_checkin_card,
     build_voice_guidance_card,
+    build_weekly_review_card,
     format_daily_workout_summary,
     parse_evening_rpe_form,
     parse_morning_checkin_form,
@@ -27,7 +28,6 @@ from app.channels.feishu_daily import (
 from app.channels.feishu_onboarding import (
     MAX_REVISION_ROUNDS,
     build_meal_guide_card,
-    build_menu_placeholder_card,
     build_onboarding_form_card,
     build_parq_card,
     build_plan_approved_card,
@@ -67,6 +67,12 @@ from app.core.repository import (
     upsert_daily_start_time_override,
     upsert_idempotent_response,
     upsert_user_profile,
+)
+from app.core.weekly_adapt import (
+    adopt_weekly_review_service,
+    is_weekly_review_actionable,
+    run_weekly_adapt_service,
+    serialize_weekly_review_snapshot,
 )
 from app.projections.capabilities import clear_capability_unavailable
 from app.projections.outbox import enqueue_projection
@@ -398,9 +404,11 @@ def build_proactive_card(
             theme="green",
             markdown_body=message,
         )
-    if event_type == "weekly_digest":
+    if event_type == "weekly_review":
+        if meta and "progression_action" in meta:
+            return build_weekly_review_card(meta)
         return CoachCard(
-            title="周级自适应复盘简报",
+            title="周日复盘 · 训练与营养评估",
             theme="blue",
             markdown_body=message,
         )
@@ -2293,6 +2301,86 @@ class FeishuChannelAdapter:
             await self.update_card(open_message_id, skipped_card)
             return skipped_card
 
+        # --- M4a 周日复盘卡片：「采纳」落地渐进/减载/热量调整 ---
+        if action_id == "weekly_adopt":
+            review_cache_key = f"feishu_weekly_review:{open_message_id}"
+            async with AsyncSessionLocal() as session:
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={"action_id": action_id},
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+
+                review_snapshot = await get_idempotent_response(session, review_cache_key)
+                if not isinstance(review_snapshot, dict):
+                    await session.commit()
+                    missing_card = CoachCard(
+                        title="复盘建议已过期",
+                        theme="orange",
+                        markdown_body="该复盘建议已过期，请等下周复盘。",
+                    )
+                    await self.update_card(open_message_id, missing_card)
+                    return missing_card
+
+                outcome = await adopt_weekly_review_service(
+                    session,
+                    user_id=user_id,
+                    review_snapshot=review_snapshot,
+                )
+                await session.commit()
+
+            if outcome.expired:
+                confirm_card = CoachCard(
+                    title="复盘建议已过期",
+                    theme="orange",
+                    markdown_body=outcome.summary,
+                )
+            elif outcome.diet_break_manual:
+                confirm_card = CoachCard(
+                    title="已记录 Diet Break 安排",
+                    theme="orange",
+                    markdown_body=outcome.summary,
+                )
+            elif outcome.applied:
+                confirm_card = CoachCard(
+                    title="已采纳周复盘建议",
+                    theme="green",
+                    markdown_body=outcome.summary,
+                )
+            else:
+                confirm_card = CoachCard(
+                    title="暂无法采纳复盘建议",
+                    theme="orange",
+                    markdown_body=outcome.summary,
+                )
+            await self.update_card(open_message_id, confirm_card)
+            return confirm_card
+
+        # --- M4a 周日复盘卡片：「暂不」保留当前计划 ---
+        if action_id == "weekly_dismiss":
+            async with AsyncSessionLocal() as session:
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={"action_id": action_id},
+                )
+                await session.commit()
+                if not claimed:
+                    return None
+
+            dismiss_card = CoachCard(
+                title="已保留当前计划",
+                theme="blue",
+                markdown_body="已保留当前计划，下周将按现有安排继续推进。",
+            )
+            await self.update_card(open_message_id, dismiss_card)
+            return dismiss_card
+
         logger.warning(
             "收到未知飞书卡片动作: action_id=%s message_id=%s", action_id, open_message_id
         )
@@ -2476,12 +2564,40 @@ class FeishuChannelAdapter:
             return card
 
         if event_key == "menu_weekly_review":
-            card = build_menu_placeholder_card(
-                "周级复盘",
-                "M4",
-                "每周日将自动运行 EMA 抗噪校准并推送下周训练进阶与热量微调建议卡片。",
-            )
-            await self.send_card(open_id, card)
+            async with AsyncSessionLocal() as session:
+                profile = await get_user_profile(session, user_id)
+                active_plan = await get_active_plan(session, user_id)
+                if profile is None or active_plan is None:
+                    card = CoachCard(
+                        title="暂无可复盘计划",
+                        theme="blue",
+                        markdown_body=(
+                            "你还没有生效中的训练与饮食计划，完成建档并确认方案后即可随时查看周级复盘。"
+                        ),
+                    )
+                    review_snapshot = None
+                else:
+                    result, _, _ = await run_weekly_adapt_service(
+                        session,
+                        user_id=user_id,
+                    )
+                    review_snapshot = serialize_weekly_review_snapshot(result)
+                    card = build_weekly_review_card(review_snapshot)
+
+            sent_id = await self.send_card(open_id, card)
+            if (
+                sent_id
+                and review_snapshot is not None
+                and is_weekly_review_actionable(review_snapshot)
+            ):
+                async with AsyncSessionLocal() as cache_session:
+                    await upsert_idempotent_response(
+                        cache_session,
+                        idempotency_key=f"feishu_weekly_review:{sent_id}",
+                        event_type="feishu_weekly_review",
+                        snapshot=review_snapshot,
+                    )
+                    await cache_session.commit()
             return card
 
         logger.warning("收到未知飞书菜单 event_key=%s open_id=%s", event_key, open_id)

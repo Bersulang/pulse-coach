@@ -267,12 +267,21 @@ class ExerciseDraft(BaseModel):
 
 
 class ExerciseItem(ExerciseDraft):
-    """HydrationNode 回填后的完整训练动作契约。"""
+    """HydrationNode 回填后的完整训练动作契约（含周级渐进写入的可选目标重量与进阶备注）。"""
 
     name: str = ""
     required_equipment: list[EquipmentTag] = Field(default_factory=list)
     demo_images: list[str] = Field(default_factory=list)
     target_muscles: list[MuscleGroup] = Field(default_factory=list)
+    target_weight_kg: float | None = Field(
+        default=None, ge=0, le=500, description="下周目标负重（kg，由周级渐进计算写入）"
+    )
+    target_note: str | None = Field(
+        default=None, description="下周目标提示（如徒手次数达上限时建议换进阶变式动作）"
+    )
+    base_reps_max: int | None = Field(
+        default=None, ge=1, le=50, description="徒手动作初始 reps_max 基线，用于限制 +4 封顶"
+    )
 
 
 class DailyWorkoutDraft(BaseModel):

@@ -16,7 +16,6 @@ from app.core.repository import (
     get_daily_diet_logs,
     get_effective_day,
     get_idempotent_response,
-    get_recent_biometric_logs,
     get_recent_diet_logs,
     get_recent_workout_logs,
     get_safety_blocked_day,
@@ -26,11 +25,9 @@ from app.core.repository import (
     list_active_non_sandbox_users,
     upsert_idempotent_response,
 )
+from app.core.weekly_adapt import run_weekly_adapt_service, serialize_weekly_review_snapshot
 from app.projections.outbox import OutboxWorker
-from app.schemas.fitness import GoalPolicy, UserProfile
 from app.schemas.telemetry import HeartbeatEvent, HeartbeatResult, ProactiveEventType
-from app.tools.metabolism import build_goal_policy
-from app.tools.progression import evaluate_weekly_adaptation
 
 QUIET_START_TIME = (22, 30)
 QUIET_END_TIME = (7, 30)
@@ -108,18 +105,6 @@ def _is_plan_eligible_for_inactivity(
     if (effective_now - created_at) >= timedelta(days=INACTIVITY_DAYS_THRESHOLD):
         return True
     return explicit_now
-
-
-def _resolve_goal_policy(active_plan: ActivePlan, profile: UserProfile) -> GoalPolicy | None:
-    if active_plan.goal_policy:
-        try:
-            return GoalPolicy.model_validate(active_plan.goal_policy)
-        except Exception:
-            pass
-    if profile.goal is not None and profile.weight_kg is not None and profile.height_cm is not None:
-        policy, _ = build_goal_policy(profile)
-        return policy
-    return None
 
 
 async def _claim_proactive_cooldown(
@@ -244,6 +229,21 @@ async def _dispatch_proactive_event(
                     "original_time": payload.get("reschedule_original_time"),
                     "candidates": list(payload["reschedule_candidates"]),
                 },
+            )
+            await cache_session.commit()
+    # 周日复盘卡片若含可采纳建议，按发送卡片 message_id 缓存复盘快照供「采纳」按钮安全读取
+    if (
+        event_type == "weekly_review"
+        and isinstance(send_result, str)
+        and send_result
+        and payload.get("actionable")
+    ):
+        async with AsyncSessionLocal() as cache_session:
+            await upsert_idempotent_response(
+                cache_session,
+                idempotency_key=f"feishu_weekly_review:{send_result}",
+                event_type="feishu_weekly_review",
+                snapshot=dict(payload),
             )
             await cache_session.commit()
     return HeartbeatEvent(
@@ -484,6 +484,52 @@ async def dispatch_evening_check(
     )
 
 
+async def dispatch_weekly_review(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    now_utc: datetime | None = None,
+    notify_fn: ProactiveNotifyFn | None = None,
+) -> HeartbeatEvent | None:
+    """周日晚间复盘（当地周日 20:00）：复用周级复盘服务，安全熔断日静默顺延至下周日。"""
+    effective_now = _normalize_utc(now_utc)
+    profile = await get_user_profile(session, user_id)
+    tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
+    if is_quiet_hours(tz_name, effective_now):
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type="weekly_review",
+            sent=False,
+            reason="quiet_hours",
+        )
+
+    today = effective_now.astimezone(_resolve_timezone(tz_name)).date()
+    if await get_safety_blocked_day(session, user_id, today) is not None:
+        return None
+
+    active_plan = await get_active_plan(session, user_id)
+    if profile is None or active_plan is None:
+        return None
+
+    result, _, _ = await run_weekly_adapt_service(
+        session,
+        user_id=user_id,
+        evaluated_date=today,
+        now_utc=effective_now,
+    )
+    snapshot = serialize_weekly_review_snapshot(result, created_at_utc=effective_now)
+    message = f"【周日复盘】{result.summary_message}"
+    return await _dispatch_proactive_event(
+        session,
+        user_id=user_id,
+        today=today,
+        event_type="weekly_review",
+        message=message,
+        payload=snapshot,
+        notify_fn=notify_fn,
+    )
+
+
 async def run_proactive_heartbeat(
     session: AsyncSession,
     *,
@@ -535,7 +581,6 @@ async def run_proactive_heartbeat(
             continue
 
         local_now = effective_now.astimezone(_resolve_timezone(tz_name))
-        today = local_now.date()
 
         # Trigger 1: 晨间主动问候（当地 07:30 ~ 14:59，且今日为训练日无体征记录）
         if local_now.hour < 15:
@@ -567,61 +612,15 @@ async def run_proactive_heartbeat(
             )
             _record_event(evening_evt)
 
-        # Trigger 4: 周日晚间复盘简报（当地时间周日 19:00 及以后）
-        active_plan = await get_active_plan(session, uid)
-        if (
-            local_now.weekday() == 6
-            and local_now.hour >= 19
-            and active_plan is not None
-            and profile is not None
-        ):
-            policy = _resolve_goal_policy(active_plan, profile)
-            if policy is not None:
-                bio_21d = await get_recent_biometric_logs(session, uid, end_date=today, days=21)
-                diet_14d = await get_recent_diet_logs(session, uid, end_date=today, days=14)
-                workout_14d = await get_recent_workout_logs(session, uid, end_date=today, days=14)
-
-                diet_plan_dict = active_plan.diet_plan or {}
-                current_tdee = (
-                    float(active_plan.tdee_target)
-                    if active_plan.tdee_target is not None
-                    else float(diet_plan_dict.get("target_calories", 2000.0))
-                )
-                bmr = float(active_plan.bmr) if active_plan.bmr is not None else 1500.0
-
-                created_at = active_plan.created_at
-                if created_at is not None:
-                    created_utc = (
-                        created_at.replace(tzinfo=UTC)
-                        if created_at.tzinfo is None
-                        else created_at.astimezone(UTC)
-                    )
-                    history_days = max(1, (effective_now - created_utc).days + 1)
-                else:
-                    history_days = 1
-
-                weekly_res = evaluate_weekly_adaptation(
-                    evaluated_date=today,
-                    profile=profile,
-                    policy=policy,
-                    current_tdee_target=current_tdee,
-                    bmr=bmr,
-                    history_days=history_days,
-                    biometric_logs=bio_21d,
-                    diet_logs=diet_14d,
-                    workout_logs=workout_14d,
-                )
-                digest_msg = f"【周日复盘简报】{weekly_res.summary_message}"
-                weekly_evt = await _dispatch_proactive_event(
-                    session,
-                    user_id=uid,
-                    today=today,
-                    event_type="weekly_digest",
-                    message=digest_msg,
-                    payload={"local_date": today.isoformat()},
-                    notify_fn=notify_fn,
-                )
-                _record_event(weekly_evt)
+        # Trigger 4: 周日晚间复盘卡片（当地时间周日 20:00 及以后，与 Outbox 共享冷却键）
+        if local_now.weekday() == 6 and local_now.hour >= 20:
+            weekly_evt = await dispatch_weekly_review(
+                session,
+                user_id=uid,
+                now_utc=effective_now,
+                notify_fn=notify_fn,
+            )
+            _record_event(weekly_evt)
 
     if any_saved:
         await session.commit()
@@ -696,6 +695,20 @@ def register_proactive_handlers(
         if evt is not None and evt.reason == "send_failed":
             raise RuntimeError("晚间打卡与饮食小结卡片发送失败")
 
+    async def _handle_weekly_review(session: AsyncSession, payload: dict[str, Any]) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        if not user_id:
+            return
+        evt = await dispatch_weekly_review(
+            session,
+            user_id=user_id,
+            now_utc=_parse_job_now_utc(payload),
+            notify_fn=notify_fn,
+        )
+        if evt is not None and evt.reason == "send_failed":
+            raise RuntimeError("周日复盘卡片发送失败")
+
     worker.register_handler("proactive_morning_checkin", _handle_morning_checkin)
     worker.register_handler("proactive_inactivity_check", _handle_inactivity_check)
     worker.register_handler("proactive_evening_check", _handle_evening_check)
+    worker.register_handler("proactive_weekly_review", _handle_weekly_review)

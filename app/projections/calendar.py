@@ -213,8 +213,17 @@ def _parse_hhmm(raw_time: str | None) -> tuple[int, int]:
 
 def _format_exercise_line(ex: ExerciseItem) -> str:
     if ex.duration_seconds:
-        return f"- {ex.name}：{ex.sets} 组 × {ex.duration_seconds} 秒"
-    return f"- {ex.name}：{ex.sets} 组 × {ex.reps_min}-{ex.reps_max} 次"
+        base = f"- {ex.name}：{ex.sets} 组 × {ex.duration_seconds} 秒"
+    else:
+        base = f"- {ex.name}：{ex.sets} 组 × {ex.reps_min}-{ex.reps_max} 次"
+    extras: list[str] = []
+    if ex.target_weight_kg is not None:
+        extras.append(f"目标 {ex.target_weight_kg:g} kg")
+    if ex.target_note:
+        extras.append(ex.target_note.strip())
+    if extras:
+        return f"{base}（{'；'.join(extras)}）"
+    return base
 
 
 def _build_event_input(

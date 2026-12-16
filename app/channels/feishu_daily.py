@@ -461,3 +461,113 @@ def build_evening_check_card(
         markdown_body=markdown_body,
         body_elements=body_elements,
     )
+
+
+_PROGRESSION_ACTION_LABELS: dict[str, str] = {
+    "progress": "双渐进超负荷（进阶）",
+    "deload": "下周安排 Deload 减载周",
+    "diet_break": "插入 1 周 Diet Break（需要手动执行）",
+    "maintain": "维持现有负荷与节奏",
+}
+
+
+def build_weekly_review_card(review: dict[str, Any]) -> CoachCard:
+    """构建周日复盘卡片：完成情况 + EMA 体重趋势 + 精记率门控 + 下周建议（按需附采纳/暂不）。"""
+    eval_date = str(review.get("evaluated_date") or "").strip()
+    completed = int(review.get("completed_sessions") or 0)
+    skipped = int(review.get("skipped_sessions") or 0)
+    avg_rpe = review.get("avg_rpe")
+    rpe_text = f"{float(avg_rpe):.1f}" if avg_rpe is not None else "暂无"
+
+    valid_weight_days = int(review.get("valid_weight_days") or 0)
+    weekly_delta = review.get("weekly_weight_delta_kg")
+    if weekly_delta is not None:
+        weight_trend = (
+            f"EMA 周变化 **{float(weekly_delta):+.2f} kg/周**"
+            f"（近 7 天有效称重 {valid_weight_days} 天）"
+        )
+    else:
+        weight_trend = f"数据不足，暂无法计算周趋势（近 7 天有效称重 {valid_weight_days} 天）"
+
+    history_days = int(review.get("history_days") or 0)
+    fine_diet_rate = float(review.get("fine_diet_rate") or 0.0)
+    tdee_adjusted = bool(review.get("tdee_adjusted", False))
+    prev_tdee = review.get("previous_tdee_target")
+    new_tdee = review.get("new_tdee_target")
+    tdee_reason = str(review.get("tdee_reason") or "").strip()
+
+    action = str(review.get("progression_action") or "maintain")
+    action_label = _PROGRESSION_ACTION_LABELS.get(action, action)
+    progression_summary = str(review.get("progression_summary") or "").strip()
+
+    actionable = bool(tdee_adjusted or action != "maintain")
+
+    sections: list[str] = []
+    if eval_date:
+        sections.append(f"**复盘周期截止：**{eval_date}")
+
+    sections.append(
+        "**1. 本周完成情况**\n"
+        f"- 有效训练：**{completed} 次**｜跳过：**{skipped} 次**｜平均 RPE：**{rpe_text}**"
+    )
+    sections.append(f"**2. 体重趋势（EMA）**\n- {weight_trend}")
+    sections.append(
+        "**3. 精记率与热量门控**\n"
+        f"- 建档运行：**{history_days} 天**｜近 7 天精细记餐率：**{fine_diet_rate:.0%}**\n"
+        f"- {tdee_reason or '本周维持原每日热量目标。'}"
+    )
+
+    advice_lines = [
+        "**4. 下周建议**",
+        f"- **训练决策**：{action_label}",
+    ]
+    if progression_summary:
+        advice_lines.append(f"- {progression_summary}")
+
+    if action == "diet_break":
+        target_hint = (
+            f"（参考维持热量约 **{float(new_tdee):.0f} kcal**）" if new_tdee is not None else ""
+        )
+        advice_lines.append(
+            f"- **热量执行提示**：Diet Break **需要手动执行**{target_hint}，"
+            "点击「采纳」仅作确认记录，系统不会自动修改你的每日热量目标。"
+        )
+    elif tdee_adjusted and prev_tdee is not None and new_tdee is not None:
+        advice_lines.append(
+            f"- **热量目标调整**：{float(prev_tdee):.0f} → **{float(new_tdee):.0f} kcal**"
+        )
+    else:
+        advice_lines.append("- **热量目标**：维持当前每日热量目标不变。")
+
+    sections.append("\n".join(advice_lines))
+
+    actions: list[QuickAction] = []
+    if actionable:
+        actions = [
+            QuickAction(
+                label="采纳",
+                action_id="weekly_adopt",
+                style="primary",
+                payload={},
+            ),
+            QuickAction(
+                label="暂不",
+                action_id="weekly_dismiss",
+                style="default",
+                payload={},
+            ),
+        ]
+
+    if action in ("deload", "diet_break"):
+        theme = "orange"
+    elif actionable:
+        theme = "green"
+    else:
+        theme = "blue"
+
+    return CoachCard(
+        title="周日复盘 · 训练与营养评估",
+        theme=theme,
+        markdown_body="\n\n".join(sections),
+        actions=actions,
+    )

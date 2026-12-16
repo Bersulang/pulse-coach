@@ -1,12 +1,11 @@
 import hmac
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.graphs.adaptive_loops import build_weekly_adaptation_graph
 from app.agent.orchestrator import CoachReply, handle_coach_message
 from app.channels.feishu import FeishuChannelAdapter, build_proactive_card
 from app.common.exceptions import AppException, ErrorCode
@@ -17,25 +16,21 @@ from app.common.security import (
     resolve_principal,
 )
 from app.core.config import settings
-from app.core.daily_adapt import run_daily_adapt_service, serialize_biometrics
+from app.core.daily_adapt import run_daily_adapt_service
 from app.core.database import get_db_session
-from app.core.models import ActivePlan
 from app.core.proactive import run_proactive_heartbeat
 from app.core.repository import (
     ensure_user,
     get_active_plan,
-    get_recent_biometric_logs,
-    get_recent_diet_logs,
-    get_recent_workout_logs,
     get_user_profile,
     list_coach_memories,
     resolve_local_date,
     resolve_user_by_webhook_token,
     rotate_webhook_token,
-    update_active_plan_with_optimistic_lock,
     upsert_workout_log,
 )
-from app.schemas.fitness import ConfidenceLevel, GoalPolicy, UserProfile
+from app.core.weekly_adapt import run_weekly_adapt_service
+from app.schemas.fitness import ConfidenceLevel
 from app.schemas.telemetry import (
     BiometricInput,
     CoachMemoryItem,
@@ -48,11 +43,8 @@ from app.schemas.telemetry import (
     WorkoutCheckInResponse,
     WorkoutLogStatus,
 )
-from app.tools.metabolism import build_goal_policy
 
 router = APIRouter(prefix="/api/v1", tags=["telemetry"])
-
-_weekly_graph = build_weekly_adaptation_graph()
 
 
 class WeeklyAdaptRequest(BaseModel):
@@ -75,16 +67,6 @@ class HeartbeatRequest(BaseModel):
 
     now_utc: datetime | None = None
     user_ids: list[str] | None = None
-
-
-def _resolve_goal_policy(active_plan: ActivePlan, profile: UserProfile) -> GoalPolicy:
-    if active_plan.goal_policy:
-        try:
-            return GoalPolicy.model_validate(active_plan.goal_policy)
-        except ValidationError:
-            pass
-    policy, _ = build_goal_policy(profile)
-    return policy
 
 
 async def _run_daily_adapt_pipeline(
@@ -198,94 +180,14 @@ async def run_weekly_adapt(
 ) -> WeeklyAdaptResult:
     """周级自适应复盘：训练双渐进决策 + 三重抗噪门控 EMA TDEE 校准（可选落库）。"""
     req = body or WeeklyAdaptRequest()
-    profile = await get_user_profile(session, principal.user_id)
-    active_plan = await get_active_plan(session, principal.user_id)
-    if profile is None or active_plan is None:
-        raise AppException(
-            ErrorCode.VALIDATION_ERROR,
-            "当前缺少用户画像或生效计划，无法执行周级自适应复盘",
-        )
-
-    tz_name = profile.timezone or "Asia/Shanghai"
-    evaluated_date = resolve_local_date(tz_name, req.local_date)
-    goal_policy = _resolve_goal_policy(active_plan, profile)
-
-    diet_plan_dict = active_plan.diet_plan or {}
-    current_tdee = (
-        float(active_plan.tdee_target)
-        if active_plan.tdee_target is not None
-        else float(diet_plan_dict.get("target_calories", 2000.0))
+    result, _, _ = await run_weekly_adapt_service(
+        session,
+        user_id=principal.user_id,
+        evaluated_date=req.local_date,
+        history_days_override=req.history_days,
+        consecutive_deficit_weeks=req.consecutive_deficit_weeks,
+        apply_update=req.apply_update,
     )
-    bmr = float(active_plan.bmr) if active_plan.bmr is not None else 1500.0
-
-    if req.history_days is not None:
-        history_days = req.history_days
-    elif active_plan.created_at is not None:
-        created_utc = (
-            active_plan.created_at.replace(tzinfo=UTC)
-            if active_plan.created_at.tzinfo is None
-            else active_plan.created_at.astimezone(UTC)
-        )
-        history_days = max(1, (datetime.now(UTC) - created_utc).days + 1)
-    else:
-        history_days = 1
-
-    bio_rows = await get_recent_biometric_logs(
-        session, principal.user_id, end_date=evaluated_date, days=21
-    )
-    diet_rows = await get_recent_diet_logs(
-        session, principal.user_id, end_date=evaluated_date, days=14
-    )
-    workout_rows = await get_recent_workout_logs(
-        session, principal.user_id, end_date=evaluated_date, days=14
-    )
-
-    graph_out = await _weekly_graph.ainvoke(
-        {
-            "evaluated_date": evaluated_date,
-            "user_profile": profile,
-            "goal_policy": goal_policy,
-            "current_tdee_target": current_tdee,
-            "bmr": bmr,
-            "history_days": history_days,
-            "biometric_logs": serialize_biometrics(bio_rows),
-            "diet_logs": [
-                {
-                    "local_date": row.local_date,
-                    "logging_precision": row.logging_precision,
-                    "calories": float(row.calories),
-                }
-                for row in diet_rows
-            ],
-            "workout_logs": [
-                {
-                    "local_date": row.local_date,
-                    "status": row.status,
-                    "rpe_score": row.rpe_score,
-                    "sets_detail": row.sets_detail,
-                }
-                for row in workout_rows
-            ],
-            "consecutive_deficit_weeks": req.consecutive_deficit_weeks,
-        }
-    )
-
-    result: WeeklyAdaptResult = graph_out["result"]
-    if req.apply_update and result.tdee_adjusted and result.new_tdee_target is not None:
-        updated_diet_plan: dict[str, Any] | None = None
-        if active_plan.diet_plan:
-            updated_diet_plan = dict(active_plan.diet_plan)
-            updated_diet_plan["target_calories"] = result.new_tdee_target
-        await update_active_plan_with_optimistic_lock(
-            session,
-            plan_id=active_plan.id,
-            user_id=principal.user_id,
-            expected_version=active_plan.plan_version,
-            diet_plan=updated_diet_plan,
-            tdee_target=result.new_tdee_target,
-        )
-        await session.commit()
-
     return result
 
 

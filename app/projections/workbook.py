@@ -477,6 +477,15 @@ def _format_target_sets_reps(ex: ExerciseItem) -> str:
     return f"{ex.sets}×{ex.reps_min}-{ex.reps_max}"
 
 
+def _format_target_weight_or_note(ex: ExerciseItem) -> str:
+    parts: list[str] = []
+    if ex.target_weight_kg is not None:
+        parts.append(f"{ex.target_weight_kg:g} kg")
+    if ex.target_note:
+        parts.append(ex.target_note.strip())
+    return "｜".join(p for p in parts if p)
+
+
 def _readiness_zone_cn(score: int | None) -> str | None:
     if score is None:
         return None
@@ -665,11 +674,13 @@ class WorkbookProjector:
             )
             if day_plan is None:
                 continue
-            adjust_reason = (
-                override_reason_map.get(override.mode, "")
-                if (override is not None and override.plan_id == active_plan.id)
-                else ""
-            )
+            if override is not None and override.plan_id == active_plan.id:
+                if override.source == "weekly_deload":
+                    adjust_reason = "周复盘减载周"
+                else:
+                    adjust_reason = override_reason_map.get(override.mode, "")
+            else:
+                adjust_reason = ""
             for idx, ex in enumerate(day_plan.exercises, start=1):
                 entity_id = f"{cur_date.isoformat()}:{idx}"
                 raw_backend = {
@@ -677,7 +688,7 @@ class WorkbookProjector:
                     "动作": ex.name,
                     "目标组数×次数": _format_target_sets_reps(ex),
                     "组间休息（秒）": ex.rest_seconds,
-                    "目标重量或RPE": "",
+                    "目标重量或RPE": _format_target_weight_or_note(ex),
                     "动作说明链接": "",
                     "调整原因": adjust_reason,
                     "计划版本": active_plan.plan_version,

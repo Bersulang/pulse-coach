@@ -20,7 +20,7 @@ ProactiveEventType = Literal[
     "morning_checkin",
     "inactivity_care",
     "evening_check",
-    "weekly_digest",
+    "weekly_review",
 ]
 ProgressionAction = Literal["progress", "maintain", "deload", "diet_break"]
 MemoryCategory = Literal[
@@ -164,6 +164,10 @@ class WeeklyAdaptResult(BaseModel):
     progression_action: ProgressionAction
     progression_summary: str
     summary_message: str
+    completed_sessions: int = 0
+    skipped_sessions: int = 0
+    avg_rpe: float | None = None
+    weekly_weight_delta_kg: float | None = None
 
 
 class CoachMemoryItem(BaseModel):
