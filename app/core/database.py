@@ -73,6 +73,75 @@ async def postgres_checkpointer(
     try:
         saver = AsyncPostgresSaver(pool, serde=build_checkpoint_serializer())
         await saver.setup()
+        await _comment_checkpoint_tables(pool)
         yield saver
     finally:
         await pool.close()
+
+
+# LangGraph checkpoint 表由 AsyncPostgresSaver.setup() 在启动时创建，不经过 Alembic，
+# 因此在 setup() 之后补写注释（COMMENT ON 幂等，每次启动重复执行无副作用）。
+_CHECKPOINT_TABLE_COMMENTS: dict[str, tuple[str, dict[str, str]]] = {
+    "checkpoints": (
+        "LangGraph 编排图状态快照：计划生成在等待你确认（interrupt）时，"
+        "图的完整状态保存在这里，服务重启后可以继续",
+        {
+            "thread_id": "会话 ID（对应 thread_runs.thread_id）",
+            "checkpoint_ns": "子图命名空间（主图为空字符串）",
+            "checkpoint_id": "快照 ID（按时间递增）",
+            "parent_checkpoint_id": "上一个快照 ID，用于回溯",
+            "type": "序列化格式",
+            "checkpoint": "快照内容 JSON（各通道版本与小体积状态值）",
+            "metadata": "快照元数据 JSON（触发来源、步骤序号、写入节点等）",
+        },
+    ),
+    "checkpoint_blobs": (
+        "LangGraph 大体积状态值：快照中较大的通道值（如生成的训练与饮食方案）以二进制单独存储",
+        {
+            "thread_id": "会话 ID",
+            "checkpoint_ns": "子图命名空间",
+            "channel": "状态通道名（对应 PlanGenerationState 的字段）",
+            "version": "通道版本号",
+            "type": "序列化格式",
+            "blob": "序列化后的通道值（二进制）",
+        },
+    ),
+    "checkpoint_writes": (
+        "LangGraph 节点待提交写入：节点执行中产生、尚未合并进快照的写入，用于故障恢复与中断续跑",
+        {
+            "thread_id": "会话 ID",
+            "checkpoint_ns": "子图命名空间",
+            "checkpoint_id": "所属快照 ID",
+            "task_id": "产生写入的任务 ID",
+            "idx": "该任务内的写入序号",
+            "channel": "写入的状态通道名",
+            "type": "序列化格式",
+            "blob": "序列化后的写入值（二进制）",
+            "task_path": "任务在图中的路径",
+        },
+    ),
+    "checkpoint_migrations": (
+        "LangGraph checkpoint 表结构迁移记录"
+        "（由 langgraph-checkpoint-postgres 自动维护，勿手动修改）",
+        {"v": "已执行的迁移序号"},
+    ),
+}
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+async def _comment_checkpoint_tables(pool: AsyncConnectionPool) -> None:
+    """为 LangGraph checkpoint 表补写中文注释（表不存在时跳过对应语句）。"""
+    async with pool.connection() as conn:
+        for table, (table_comment, columns) in _CHECKPOINT_TABLE_COMMENTS.items():
+            row = await conn.execute("SELECT to_regclass(%s) AS reg", (f"public.{table}",))
+            found = await row.fetchone()
+            if not found or found["reg"] is None:
+                continue
+            await conn.execute(f'COMMENT ON TABLE "{table}" IS {_sql_literal(table_comment)}')
+            for column, comment in columns.items():
+                await conn.execute(
+                    f'COMMENT ON COLUMN "{table}"."{column}" IS {_sql_literal(comment)}'
+                )

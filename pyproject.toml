@@ -38,6 +38,10 @@ select = [
     "UP", # pyupgrade：过时写法升级为现代语法
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# 迁移脚本中的表/字段注释是长文本数据，不强制折行
+"alembic/versions/*" = ["E501"]
+
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

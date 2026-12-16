@@ -70,6 +70,10 @@ uv run alembic upgrade head   # 建表
 官方要求：**保存长连接订阅方式时，你的服务必须已经在线并连上长连接**。所以先在本机启动服务：
 
 ```bash
+# Windows（必须加 --loop 参数，否则数据库连接池会超时）
+uv run uvicorn app.main:app --port 7860 --loop app.loop:selector_event_loop
+
+# macOS / Linux
 uv run uvicorn app.main:app --port 7860
 ```
 
