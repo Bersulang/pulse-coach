@@ -156,7 +156,7 @@ class WorkoutLog(Base):
     __table_args__ = (
         CheckConstraint("day_index BETWEEN 1 AND 7", name="ck_workout_logs_day_index"),
         CheckConstraint(
-            "status IN ('completed', 'adjusted', 'skipped_recovery')",
+            "status IN ('completed', 'adjusted', 'skipped_recovery', 'skipped')",
             name="ck_workout_logs_status",
         ),
         CheckConstraint("rpe_score BETWEEN 1 AND 10", name="ck_workout_logs_rpe"),
@@ -380,6 +380,46 @@ class FeishuWorkbook(Base):
     )
     schema_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class DailySessionOverride(Base):
+    """按自然日存储的日级调课覆盖表（只影响当天，严禁污染 active_plans 周模板）。"""
+
+    __tablename__ = "daily_session_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('deload', 'active_recovery', 'keep')",
+            name="ck_daily_session_overrides_mode",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "local_date",
+            name="uq_daily_session_overrides_user_date",
+        ),
+        Index("idx_daily_session_overrides_user_date", "user_id", "local_date"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    local_date: Mapped[date] = mapped_column(Date, nullable=False)
+    plan_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("active_plans.id", ondelete="CASCADE"), nullable=False
+    )
+    plan_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
+    original_day: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    adjusted_day: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    source: Mapped[str] = mapped_column(
+        Text, nullable=False, default="readiness_auto", server_default=text("'readiness_auto'")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

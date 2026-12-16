@@ -8,6 +8,7 @@ from typing import Any
 from app.schemas.fitness import DailyWorkout, ExerciseItem, WorkoutPlan
 from app.schemas.telemetry import (
     BiometricInput,
+    OverrideMode,
     ReadinessAssessment,
     ReadinessLevel,
     ReadinessZone,
@@ -322,11 +323,12 @@ def should_debounce_readiness(
     )
 
 
-def _build_active_recovery_day(
+def build_active_recovery_day(
     today_day_index: int,
     *,
-    status: str,
+    status: str = "adjusted",
 ) -> DailyWorkout:
+    """构造红灯主动恢复日课表（20 分钟 Zone 2 轻有氧 + 柔和核心放松）。"""
     recovery_exercises = [
         ExerciseItem(
             exercise_id="brisk_incline_walk",
@@ -354,6 +356,49 @@ def _build_active_recovery_day(
     )
 
 
+def _build_active_recovery_day(
+    today_day_index: int,
+    *,
+    status: str,
+) -> DailyWorkout:
+    return build_active_recovery_day(today_day_index, status=status)
+
+
+def build_deload_day(original_day: DailyWorkout) -> DailyWorkout:
+    """基于原始周模板单日课表执行黄灯降载（组数缩减约 25%，锁死 RPE ≤ 7，不叠乘）。"""
+    adjusted_exercises: list[ExerciseItem] = []
+    for ex in original_day.exercises:
+        reduced_sets = min(ex.sets, max(2, round(ex.sets * 0.75)))
+        note = ex.coach_note.strip()
+        if _YELLOW_COACH_NOTE not in note:
+            note = f"{note} {_YELLOW_COACH_NOTE}".strip()
+        adjusted_exercises.append(
+            ex.model_copy(
+                deep=True,
+                update={"sets": reduced_sets, "coach_note": note},
+            )
+        )
+    return original_day.model_copy(
+        deep=True,
+        update={"exercises": adjusted_exercises, "status": "adjusted"},
+    )
+
+
+def compute_daily_override(
+    original_day: DailyWorkout,
+    *,
+    mode: OverrideMode,
+    consecutive_red_days: int = 0,
+) -> DailyWorkout:
+    """基于周模板原始单日课表计算指定覆盖模式下的当日生效课表（纯函数，绝不叠乘）。"""
+    if mode == "keep":
+        return original_day.model_copy(deep=True)
+    if mode == "deload":
+        return build_deload_day(original_day)
+    recovery_status = "skipped_recovery" if consecutive_red_days >= 1 else "adjusted"
+    return build_active_recovery_day(original_day.day_index, status=recovery_status)
+
+
 def apply_daily_adjustment(
     plan: WorkoutPlan,
     *,
@@ -361,7 +406,7 @@ def apply_daily_adjustment(
     assessment: ReadinessAssessment,
     consecutive_red_days: int = 0,
 ) -> tuple[WorkoutPlan, DailyWorkout | None, bool, str]:
-    """根据准备度评估对周训练计划执行 0-Token 确定性日级调课。"""
+    """根据准备度评估对周训练计划执行 0-Token 确定性日级调课（兼容旧签名，供单日覆盖复用）。"""
     today_workout = next(
         (day for day in plan.weekly_schedule if day.day_index == today_day_index),
         None,
@@ -376,23 +421,7 @@ def apply_daily_adjustment(
     ]
 
     if assessment.zone == "yellow":
-        adjusted_exercises: list[ExerciseItem] = []
-        for ex in today_workout.exercises:
-            reduced_sets = min(ex.sets, max(2, round(ex.sets * 0.75)))
-            note = ex.coach_note.strip()
-            if _YELLOW_COACH_NOTE not in note:
-                note = f"{note} {_YELLOW_COACH_NOTE}".strip()
-            adjusted_exercises.append(
-                ex.model_copy(
-                    deep=True,
-                    update={"sets": reduced_sets, "coach_note": note},
-                )
-            )
-
-        updated_day = today_workout.model_copy(
-            deep=True,
-            update={"exercises": adjusted_exercises, "status": "adjusted"},
-        )
+        updated_day = build_deload_day(today_workout)
         new_schedule = sorted([*other_days, updated_day], key=lambda d: d.day_index)
         updated_plan = plan.model_copy(deep=True, update={"weekly_schedule": new_schedule})
         summary = (
@@ -401,36 +430,19 @@ def apply_daily_adjustment(
         )
         return updated_plan, updated_day, True, summary
 
-    # 红灯确定性置换与周内休息日顺延规则（ARCHITECTURE.md 6.4）
-    scheduled_indices = {day.day_index for day in plan.weekly_schedule}
-    upcoming_rest_days = [
-        cand for cand in range(today_day_index + 1, 8) if cand not in scheduled_indices
-    ]
-
-    if consecutive_red_days < 1 and upcoming_rest_days:
-        swap_day = upcoming_rest_days[0]
-        recovery_day = _build_active_recovery_day(today_day_index, status="adjusted")
-        rescheduled_main = today_workout.model_copy(
-            deep=True,
-            update={"day_index": swap_day, "status": "pending", "rpe_score": None},
-        )
-        new_schedule = sorted(
-            [*other_days, recovery_day, rescheduled_main],
-            key=lambda d: d.day_index,
-        )
-        updated_plan = plan.model_copy(deep=True, update={"weekly_schedule": new_schedule})
-        summary = (
-            f"红灯主动恢复：周{today_day_index}已置换为 20 分钟轻有氧与动态拉伸，"
-            f"原周{today_day_index}主课已顺延至周{swap_day}休息日。"
-        )
-        return updated_plan, recovery_day, True, summary
-
-    recovery_day = _build_active_recovery_day(today_day_index, status="skipped_recovery")
+    # 红灯主动恢复：按日覆盖，不改写周模板其他日期
+    recovery_status = "skipped_recovery" if consecutive_red_days >= 1 else "adjusted"
+    recovery_day = build_active_recovery_day(today_day_index, status=recovery_status)
     new_schedule = sorted([*other_days, recovery_day], key=lambda d: d.day_index)
     updated_plan = plan.model_copy(deep=True, update={"weekly_schedule": new_schedule})
-    archive_reason = "连续红灯恢复期" if consecutive_red_days >= 1 else "本周已无后续休息日"
-    summary = (
-        f"红灯主动恢复（{archive_reason}）：周{today_day_index}已置换为主动恢复并标记 "
-        "skipped_recovery 归档，不跨周堆叠且豁免周级 Deload 失败惩罚。"
-    )
+    if consecutive_red_days >= 1:
+        summary = (
+            f"红灯主动恢复（连续红灯恢复期）：今日周{today_day_index}已置换为 "
+            "20 分钟轻有氧与动态拉伸，仅覆盖今天并豁免周级 Deload 失败惩罚，不影响后续周模板。"
+        )
+    else:
+        summary = (
+            f"红灯主动恢复：今日周{today_day_index}已置换为 20 分钟轻有氧与动态拉伸，"
+            "仅覆盖今天，不影响后续周模板安排。"
+        )
     return updated_plan, recovery_day, True, summary

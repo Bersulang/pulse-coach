@@ -4,17 +4,18 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from app.schemas.fitness import GoalPolicy, UserProfile, WorkoutPlan
+from app.schemas.fitness import DailyWorkout, GoalPolicy, UserProfile, WorkoutPlan
 from app.schemas.telemetry import (
     BiometricInput,
     DailyAdaptResult,
+    OverrideMode,
     ReadinessAssessment,
     WeeklyAdaptResult,
 )
 from app.tools.progression import evaluate_weekly_adaptation
 from app.tools.readiness import (
-    apply_daily_adjustment,
     assess_readiness,
+    compute_daily_override,
     should_debounce_readiness,
 )
 from app.tools.safety import evaluate_safety_triage
@@ -34,6 +35,7 @@ class DailyAdaptState(BaseModel):
     today_input: BiometricInput
     user_profile: UserProfile | None = None
     active_workout_plan: WorkoutPlan | None = None
+    effective_today_workout: DailyWorkout | None = None
     history_biometrics: list[dict[str, Any]] = Field(default_factory=list)
     previous_readiness_score: int | None = None
     prev_workout_rpe: int | None = None
@@ -42,32 +44,40 @@ class DailyAdaptState(BaseModel):
     safety_blocked: bool = False
     safety_message: str | None = None
     readiness: ReadinessAssessment | None = None
-    updated_workout_plan: WorkoutPlan | None = None
+    original_day: DailyWorkout | None = None
+    override_mode: OverrideMode | None = None
     result: DailyAdaptResult | None = None
+
+
+def _collect_target_muscles_from_day(day: DailyWorkout | None) -> list[str]:
+    """从单日课表提取全部目标肌群（保序去重），用于 DOMS 精准匹配。"""
+    if day is None:
+        return []
+    muscles: list[str] = []
+    seen: set[str] = set()
+    for ex in day.exercises:
+        for muscle in ex.target_muscles:
+            if muscle not in seen:
+                seen.add(muscle)
+                muscles.append(muscle)
+    return muscles
 
 
 def _collect_today_target_muscles(
     plan: WorkoutPlan | None,
     today_day_index: int,
+    effective_today: DailyWorkout | None = None,
 ) -> list[str]:
-    """提取当日课表全部目标肌群（保序去重），用于 DOMS 精准匹配。"""
+    """提取当日生效课表目标肌群（优先 effective_today，否则回落周模板）。"""
+    if effective_today is not None:
+        return _collect_target_muscles_from_day(effective_today)
     if plan is None:
         return []
     today_day = next(
         (day for day in plan.weekly_schedule if day.day_index == today_day_index),
         None,
     )
-    if today_day is None:
-        return []
-
-    muscles: list[str] = []
-    seen: set[str] = set()
-    for ex in today_day.exercises:
-        for muscle in ex.target_muscles:
-            if muscle not in seen:
-                seen.add(muscle)
-                muscles.append(muscle)
-    return muscles
+    return _collect_target_muscles_from_day(today_day)
 
 
 def _adapt_summary_for_user_mode(
@@ -114,10 +124,11 @@ def _route_after_safety(state: DailyAdaptState) -> str:
 
 
 def assess_and_adjust(state: DailyAdaptState) -> dict[str, Any]:
-    """0-Token 综合准备度评估 + 已完赛防篡改 + 同日防抖 + 日级确定性调课。"""
+    """0-Token 综合准备度评估 + 已完赛防篡改 + 同日防抖 + 按日期单日覆盖计算（不污染周模板）。"""
     target_muscles = _collect_today_target_muscles(
         state.active_workout_plan,
         state.today_day_index,
+        effective_today=state.effective_today_workout,
     )
     effective_input = (
         state.today_input
@@ -155,6 +166,7 @@ def assess_and_adjust(state: DailyAdaptState) -> dict[str, Any]:
                 readiness=assessment,
                 plan_adjusted=False,
                 adjustment_summary="同日体征波动未超阈值，维持当前今日课表不变。",
+                adjusted_day=state.effective_today_workout,
             ),
         }
 
@@ -169,12 +181,47 @@ def assess_and_adjust(state: DailyAdaptState) -> dict[str, Any]:
             ),
         }
 
-    updated_plan, adjusted_day, adjusted, raw_summary = apply_daily_adjustment(
-        state.active_workout_plan,
-        today_day_index=state.today_day_index,
-        assessment=assessment,
-        consecutive_red_days=state.consecutive_red_days,
+    # 始终以周模板原始单日作为计算基线，严禁在已降载课表上二次叠乘
+    original_day = next(
+        (
+            day
+            for day in state.active_workout_plan.weekly_schedule
+            if day.day_index == state.today_day_index
+        ),
+        None,
     )
+    if original_day is None or assessment.zone == "green":
+        raw_summary = "今日状态良好或为休息日，沿用原计划。"
+        adjusted = False
+        override_mode: OverrideMode | None = None
+        adjusted_day = original_day
+    elif assessment.zone == "yellow":
+        override_mode = "deload"
+        adjusted_day = compute_daily_override(original_day, mode="deload")
+        adjusted = True
+        raw_summary = (
+            f"黄灯降载：今日周{state.today_day_index}各动作组数已缩减约 25%，"
+            "并锁死 RPE ≤ 7 以控制疲劳累积（仅覆盖今天，不影响后续周模板）。"
+        )
+    else:
+        override_mode = "active_recovery"
+        adjusted_day = compute_daily_override(
+            original_day,
+            mode="active_recovery",
+            consecutive_red_days=state.consecutive_red_days,
+        )
+        adjusted = True
+        if state.consecutive_red_days >= 1:
+            raw_summary = (
+                f"红灯主动恢复（连续红灯恢复期）：今日周{state.today_day_index}已置换为 "
+                "20 分钟轻有氧与动态拉伸（仅覆盖今天，豁免周级 Deload 失败惩罚）。"
+            )
+        else:
+            raw_summary = (
+                f"红灯主动恢复：今日周{state.today_day_index}已置换为 "
+                "20 分钟轻有氧与动态拉伸（仅覆盖今天，不影响后续周模板）。"
+            )
+
     user_mode = state.user_profile.user_mode if state.user_profile is not None else "standard"
     summary = _adapt_summary_for_user_mode(
         raw_summary,
@@ -184,7 +231,8 @@ def assess_and_adjust(state: DailyAdaptState) -> dict[str, Any]:
 
     return {
         "readiness": assessment,
-        "updated_workout_plan": updated_plan if adjusted else None,
+        "original_day": original_day,
+        "override_mode": override_mode,
         "result": DailyAdaptResult(
             local_date=state.local_date,
             readiness=assessment,

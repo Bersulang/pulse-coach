@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 import time
+from datetime import date
 from typing import Any
 
 from app.agent.graphs import build_plan_generation_graph
@@ -14,6 +15,13 @@ from app.agent.plan_session import (
     run_plan_session,
 )
 from app.channels.base import CoachCard, QuickAction
+from app.channels.feishu_daily import (
+    build_evening_check_card,
+    build_morning_checkin_card,
+    format_daily_workout_summary,
+    parse_evening_rpe_form,
+    parse_morning_checkin_form,
+)
 from app.channels.feishu_onboarding import (
     MAX_REVISION_ROUNDS,
     build_meal_guide_card,
@@ -29,27 +37,37 @@ from app.channels.feishu_onboarding import (
     parse_onboarding_form,
     parse_parq_form,
 )
+from app.core.daily_adapt import run_daily_adapt_service
 from app.core.database import AsyncSessionLocal
 from app.core.diet_service import confirm_meal_service
 from app.core.repository import (
     claim_idempotency_key,
     ensure_user,
     get_active_plan,
+    get_daily_session_override,
+    get_effective_day,
     get_feishu_workbook,
     get_idempotent_response,
+    get_latest_readiness_score_on_date,
     get_or_create_thread_run,
+    get_safety_blocked_day,
     get_thread_run,
     get_user_profile,
+    has_completed_workout_on_date,
     resolve_local_date,
     save_idempotent_response,
     update_thread_run_status,
+    upsert_daily_session_override,
     upsert_idempotent_response,
     upsert_user_profile,
+    upsert_workout_log,
 )
 from app.projections.capabilities import clear_capability_unavailable
 from app.projections.outbox import enqueue_projection
 from app.schemas.diet import MealConfirmRequest, MealEstimatePreview
-from app.schemas.fitness import DietPlan, UserProfile, WorkoutPlan
+from app.schemas.fitness import DailyWorkout, DietPlan, UserProfile, WorkoutPlan
+from app.schemas.telemetry import OverrideMode
+from app.tools.readiness import compute_daily_override
 from app.tools.safety import evaluate_safety_triage
 
 logger = logging.getLogger(__name__)
@@ -63,6 +81,12 @@ _READINESS_ACTION_LABELS: dict[str, str] = {
     "readiness_keep_plan": "照常练",
     "readiness_accept_deload": "接受降载",
     "readiness_active_recovery": "改主动恢复",
+}
+
+_READINESS_ACTION_TO_MODE: dict[str, OverrideMode] = {
+    "readiness_keep_plan": "keep",
+    "readiness_accept_deload": "deload",
+    "readiness_active_recovery": "active_recovery",
 }
 
 _STAGE_LABELS: dict[str, str] = {
@@ -170,8 +194,28 @@ def _diet_preview_quick_actions() -> list[QuickAction]:
     ]
 
 
-def _readiness_quick_actions(local_date: str | None = None) -> list[QuickAction]:
+def _readiness_quick_actions(
+    local_date: str | None = None,
+    *,
+    zone: str | None = None,
+) -> list[QuickAction]:
+    """按准备度分区返回按钮：红灯严禁提供「照常练」，黄灯保留三选一。"""
     base_payload: dict[str, Any] = {"local_date": local_date} if local_date else {}
+    if zone == "red":
+        return [
+            QuickAction(
+                label="改主动恢复",
+                action_id="readiness_active_recovery",
+                style="primary",
+                payload=dict(base_payload),
+            ),
+            QuickAction(
+                label="接受降载",
+                action_id="readiness_accept_deload",
+                style="default",
+                payload=dict(base_payload),
+            ),
+        ]
     return [
         QuickAction(
             label="照常练",
@@ -194,7 +238,11 @@ def _readiness_quick_actions(local_date: str | None = None) -> list[QuickAction]
     ]
 
 
-def build_coach_reply_card(reply: CoachReply) -> CoachCard:
+def build_coach_reply_card(
+    reply: CoachReply,
+    *,
+    workbook_url: str | None = None,
+) -> CoachCard:
     """将统一单窗口 CoachReply 映射为带语义配色与快捷按钮的 CoachCard。"""
     if reply.intent == "safety_blocked":
         return CoachCard(
@@ -210,6 +258,16 @@ def build_coach_reply_card(reply: CoachReply) -> CoachCard:
         score = readiness.get("score") if isinstance(readiness, dict) else None
         level = readiness.get("level") if isinstance(readiness, dict) else None
         local_date = payload.get("local_date") if isinstance(payload, dict) else None
+        debounced = bool(payload.get("debounced_no_change")) if isinstance(payload, dict) else False
+        already_done = (
+            bool(payload.get("already_completed_today")) if isinstance(payload, dict) else False
+        )
+        raw_adjusted_day = payload.get("adjusted_day") if isinstance(payload, dict) else None
+        adjusted_day = (
+            DailyWorkout.model_validate(raw_adjusted_day)
+            if isinstance(raw_adjusted_day, dict)
+            else None
+        )
 
         if payload.get("safety_blocked") or zone == "red":
             theme = "red"
@@ -228,13 +286,30 @@ def build_coach_reply_card(reply: CoachReply) -> CoachCard:
         if score is not None:
             level_tag = f"Level {level} · " if level else ""
             lines.append(f"**今日准备度：{level_tag}{score} 分（{zone_label}）**")
-        lines.append(reply.text)
+        if debounced:
+            lines.append("状态波动未超阈值，维持今日课表。")
+        else:
+            lines.append(reply.text)
+        if adjusted_day is not None:
+            lines.append(format_daily_workout_summary(adjusted_day))
 
-        actions = (
-            _readiness_quick_actions(str(local_date) if local_date else None)
-            if zone in ("yellow", "red")
-            else []
-        )
+        actions: list[QuickAction] = []
+        if zone in ("yellow", "red") and not debounced and not already_done:
+            actions.extend(
+                _readiness_quick_actions(
+                    str(local_date) if local_date else None,
+                    zone=zone,
+                )
+            )
+        if workbook_url:
+            actions.append(
+                QuickAction(
+                    label="打开训练本",
+                    action_id="open_workbook",
+                    style="default",
+                    url=workbook_url,
+                )
+            )
         return CoachCard(
             title=f"今日准备度 · {zone_label}",
             theme=theme,
@@ -282,14 +357,25 @@ def build_coach_reply_card(reply: CoachReply) -> CoachCard:
     )
 
 
-def build_proactive_card(event_type: str, message: str) -> CoachCard:
-    """构建主动式心跳关怀推送卡片。"""
-    if event_type == "morning_readiness":
-        return CoachCard(
-            title="早间恢复准备度提醒",
-            theme="orange",
-            markdown_body=message,
-            actions=_readiness_quick_actions(),
+def build_proactive_card(
+    event_type: str,
+    message: str,
+    *,
+    payload: dict[str, Any] | None = None,
+) -> CoachCard:
+    """构建主动式心跳关怀推送卡片（支持晨间签到表单、晚间合并打卡卡与周复盘）。"""
+    meta = payload or {}
+    if event_type == "morning_checkin":
+        return build_morning_checkin_card(
+            local_date_str=str(meta.get("local_date") or "") or None,
+            today_focus=str(meta.get("today_focus") or "") or None,
+        )
+    if event_type == "evening_check":
+        return build_evening_check_card(
+            need_workout_checkin=bool(meta.get("need_workout_checkin", False)),
+            diet_summary=meta.get("diet_summary") or (message if not meta else None),
+            today_focus=meta.get("today_focus"),
+            local_date_str=str(meta.get("local_date") or ""),
         )
     if event_type == "inactivity_care":
         return CoachCard(
@@ -930,6 +1016,7 @@ class FeishuChannelAdapter:
             if image_key:
                 image_bytes = await self.download_image_resource(message_id, image_key)
 
+            workbook_url: str | None = None
             async with AsyncSessionLocal() as session:
                 reply = await handle_coach_message(
                     session,
@@ -938,13 +1025,17 @@ class FeishuChannelAdapter:
                     image_bytes=image_bytes,
                     is_sandbox=self.is_sandbox,
                 )
+                if reply.card_type == "readiness":
+                    wb = await get_feishu_workbook(session, user_id)
+                    if wb is not None and wb.url:
+                        workbook_url = wb.url
 
             # 无生效计划且未命中已有快路（落入 help）-> 引导建档表单卡片
             if not image_key and active_plan is None and reply.intent == "help":
                 prefill = await self._resolve_onboarding_prefill(open_id, user_id)
                 final_card = build_onboarding_form_card(values=prefill)
             else:
-                final_card = build_coach_reply_card(reply)
+                final_card = build_coach_reply_card(reply, workbook_url=workbook_url)
         except Exception as exc:
             logger.exception("处理飞书消息失败: open_id=%s message_id=%s", open_id, message_id)
             reply = CoachReply(
@@ -1557,7 +1648,122 @@ class FeishuChannelAdapter:
 
         if action_id in _READINESS_ACTION_LABELS:
             choice_label = _READINESS_ACTION_LABELS[action_id]
+            mode = _READINESS_ACTION_TO_MODE[action_id]
+            raw_date_str = str((value or {}).get("local_date") or "").strip()
+
             async with AsyncSessionLocal() as session:
+                existing_action = await get_idempotent_response(session, action_key)
+                if existing_action is not None:
+                    return None
+
+                profile = await get_user_profile(session, user_id)
+                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                target_date: date | None = None
+                if raw_date_str:
+                    try:
+                        target_date = date.fromisoformat(raw_date_str)
+                    except ValueError:
+                        target_date = None
+                local_date = resolve_local_date(tz_name, target_date)
+
+                if await has_completed_workout_on_date(session, user_id, local_date):
+                    claimed = await claim_idempotency_key(
+                        session,
+                        idempotency_key=action_key,
+                        event_type="feishu_card_action",
+                        snapshot={
+                            "action_id": action_id,
+                            "choice": choice_label,
+                            "rejected_reason": "already_completed",
+                            "local_date": local_date.isoformat(),
+                        },
+                    )
+                    await session.commit()
+                    if not claimed:
+                        return None
+                    done_card = CoachCard(
+                        title="今日训练已完成",
+                        theme="green",
+                        markdown_body="今天已完成训练，不再调整",
+                    )
+                    await self.update_card(open_message_id, done_card)
+                    return done_card
+
+                # 服务端安全熔断防线：当日触发医疗高危熔断时，全部三个按钮一律拒绝且不附训练按钮
+                safety_block = await get_safety_blocked_day(session, user_id, local_date)
+                if safety_block is not None:
+                    safety_msg = str(
+                        safety_block.get("message") or "检测到运动医疗高危风险，请先停止训练。"
+                    )
+                    blocked_safety_card = CoachCard(
+                        title="医疗安全风险提示",
+                        theme="red",
+                        markdown_body=(
+                            f"{safety_msg}\n\n请先咨询医生。今天不再安排训练，"
+                            "身体恢复后明天早上的状态签到会重新评估。"
+                        ),
+                    )
+                    await self.update_card(open_message_id, blocked_safety_card)
+                    return blocked_safety_card
+
+                # 服务端普通红灯防线（分数 < 50 且未熔断）：仅拒绝「照常练」，允许主动恢复或降载
+                if action_id == "readiness_keep_plan":
+                    latest_score = await get_latest_readiness_score_on_date(
+                        session, user_id, local_date
+                    )
+                    if latest_score is not None and latest_score < 50:
+                        blocked_card = CoachCard(
+                            title="红灯日不支持照常练",
+                            theme="red",
+                            markdown_body=(
+                                "今天恢复度为红灯，为安全起见不支持照常练，"
+                                "可以选择改主动恢复或接受降载"
+                            ),
+                            actions=_readiness_quick_actions(
+                                local_date.isoformat(),
+                                zone="red",
+                            ),
+                        )
+                        await self.update_card(open_message_id, blocked_card)
+                        return blocked_card
+
+                active_plan = await get_active_plan(session, user_id)
+                adjusted_day: DailyWorkout | None = None
+                if active_plan is not None and active_plan.workout_plan:
+                    workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
+                    existing_override = await get_daily_session_override(
+                        session, user_id, local_date
+                    )
+                    # original_day 始终取自周模板（防二次降载叠乘）
+                    original_day = next(
+                        (
+                            day
+                            for day in workout_plan.weekly_schedule
+                            if day.day_index == local_date.isoweekday()
+                        ),
+                        None,
+                    )
+                    if (
+                        original_day is None
+                        and existing_override is not None
+                        and existing_override.plan_id == active_plan.id
+                    ):
+                        original_day = DailyWorkout.model_validate(existing_override.original_day)
+
+                    if original_day is not None:
+                        adjusted_day = compute_daily_override(original_day, mode=mode)
+                        await upsert_daily_session_override(
+                            session,
+                            user_id=user_id,
+                            local_date=local_date,
+                            plan_id=active_plan.id,
+                            plan_version=active_plan.plan_version,
+                            mode=mode,
+                            original_day=original_day,
+                            adjusted_day=adjusted_day,
+                            source="readiness_button",
+                        )
+
                 claimed = await claim_idempotency_key(
                     session,
                     idempotency_key=action_key,
@@ -1565,22 +1771,237 @@ class FeishuChannelAdapter:
                     snapshot={
                         "action_id": action_id,
                         "choice": choice_label,
+                        "mode": mode,
+                        "local_date": local_date.isoformat(),
                         "value": value or {},
                     },
                 )
-                await session.commit()
-            if not claimed:
-                return None
+                if not claimed:
+                    await session.rollback()
+                    return None
 
-            # TODO(phase3-followup): 接入准备度选择的真实调课写回语义（照常练/降载/改主动恢复），
-            # 本期先记录用户选择到幂等表并收口卡片按钮。
+                wb = await get_feishu_workbook(session, user_id)
+                workbook_url = wb.url if (wb is not None and wb.url) else None
+                await session.commit()
+
+            body_lines = [f"已选择：{choice_label}"]
+            if adjusted_day is not None:
+                body_lines.append(format_daily_workout_summary(adjusted_day))
+            card_actions: list[QuickAction] = []
+            if workbook_url:
+                card_actions.append(
+                    QuickAction(
+                        label="打开训练本",
+                        action_id="open_workbook",
+                        style="primary",
+                        url=workbook_url,
+                    )
+                )
             choice_card = CoachCard(
                 title="今日准备度选择已记录",
                 theme="green",
-                markdown_body=f"已选择：{choice_label}",
+                markdown_body="\n\n".join(body_lines),
+                actions=card_actions,
             )
             await self.update_card(open_message_id, choice_card)
             return choice_card
+
+        # --- M3a 晨间主动问候表单提交 ---
+        if action_id == "morning_checkin_submit":
+            checkin_action_key = f"feishu_morning_checkin:{open_message_id}"
+            raw_date_str = str((value or {}).get("local_date") or "").strip()
+            target_date_opt: date | None = None
+            if raw_date_str:
+                try:
+                    target_date_opt = date.fromisoformat(raw_date_str)
+                except ValueError:
+                    target_date_opt = None
+
+            bio, errors = parse_morning_checkin_form(form_value, local_date=target_date_opt)
+            if errors or bio is None:
+                err_card = build_morning_checkin_card(
+                    local_date_str=raw_date_str or None,
+                    values=dict(form_value) if isinstance(form_value, dict) else {},
+                    errors=errors,
+                )
+                await self.update_card(open_message_id, err_card)
+                return err_card
+
+            async with AsyncSessionLocal() as session:
+                existing_checkin = await get_idempotent_response(session, checkin_action_key)
+                if existing_checkin is not None:
+                    return None
+
+                daily_res = await run_daily_adapt_service(
+                    session,
+                    user_id=user_id,
+                    is_sandbox=self.is_sandbox,
+                    bio=bio,
+                    override_source="morning_checkin",
+                    commit=False,
+                )
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=checkin_action_key,
+                    event_type="feishu_morning_checkin",
+                    snapshot={
+                        "action_id": action_id,
+                        "local_date": daily_res.local_date.isoformat(),
+                        "safety_blocked": daily_res.safety_blocked,
+                    },
+                )
+                if not claimed:
+                    await session.rollback()
+                    return None
+
+                wb = await get_feishu_workbook(session, user_id)
+                workbook_url = wb.url if (wb is not None and wb.url) else None
+                effective_day = daily_res.adjusted_day
+                if effective_day is None and not daily_res.safety_blocked:
+                    effective_day = await get_effective_day(
+                        session,
+                        user_id,
+                        daily_res.local_date,
+                    )
+                await session.commit()
+
+            if daily_res.safety_blocked:
+                safety_card = CoachCard(
+                    title="医疗安全风险提示",
+                    theme="red",
+                    markdown_body=daily_res.safety_message or daily_res.adjustment_summary,
+                )
+                await self.update_card(open_message_id, safety_card)
+                return safety_card
+
+            enriched_res = daily_res.model_copy(update={"adjusted_day": effective_day})
+            reply = CoachReply(
+                intent="telemetry",
+                text=enriched_res.adjustment_summary,
+                card_type="readiness",
+                card_payload=enriched_res.model_dump(mode="json"),
+            )
+            result_card = build_coach_reply_card(reply, workbook_url=workbook_url)
+            await self.update_card(open_message_id, result_card)
+            return result_card
+
+        # --- M3a 晚间卡片：「练完了」提交 RPE 打卡 ---
+        if action_id == "evening_workout_done":
+            raw_date_str = str((value or {}).get("local_date") or "").strip()
+            rpe_score, errors = parse_evening_rpe_form(form_value)
+            if errors or rpe_score is None:
+                err_card = build_evening_check_card(
+                    need_workout_checkin=True,
+                    diet_summary=None,
+                    today_focus=None,
+                    local_date_str=raw_date_str,
+                    errors=errors,
+                )
+                await self.update_card(open_message_id, err_card)
+                return err_card
+
+            async with AsyncSessionLocal() as session:
+                profile = await get_user_profile(session, user_id)
+                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                target_date_opt = None
+                if raw_date_str:
+                    try:
+                        target_date_opt = date.fromisoformat(raw_date_str)
+                    except ValueError:
+                        target_date_opt = None
+                local_date = resolve_local_date(tz_name, target_date_opt)
+
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={
+                        "action_id": action_id,
+                        "rpe_score": rpe_score,
+                        "local_date": local_date.isoformat(),
+                    },
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+
+                await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+                active_plan = await get_active_plan(session, user_id)
+                await upsert_workout_log(
+                    session,
+                    user_id=user_id,
+                    plan_id=active_plan.id if active_plan is not None else None,
+                    day_index=local_date.isoweekday(),
+                    local_date=local_date,
+                    status="completed",
+                    rpe_score=rpe_score,
+                    sets_detail=[],
+                )
+                await session.commit()
+
+            done_card = CoachCard(
+                title="今日训练已打卡",
+                theme="green",
+                markdown_body=(
+                    f"已完成 **{local_date.isoformat()}** 训练打卡"
+                    f"（主观体感 **RPE {rpe_score}**）！\n\n"
+                    "干得漂亮，记得及时补充蛋白质和水分，今晚好好休息恢复。"
+                ),
+            )
+            await self.update_card(open_message_id, done_card)
+            return done_card
+
+        # --- M3a 晚间卡片：「今天没练」记录跳过 ---
+        if action_id == "evening_workout_skipped":
+            raw_date_str = str((value or {}).get("local_date") or "").strip()
+            async with AsyncSessionLocal() as session:
+                profile = await get_user_profile(session, user_id)
+                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                target_date_opt = None
+                if raw_date_str:
+                    try:
+                        target_date_opt = date.fromisoformat(raw_date_str)
+                    except ValueError:
+                        target_date_opt = None
+                local_date = resolve_local_date(tz_name, target_date_opt)
+
+                claimed = await claim_idempotency_key(
+                    session,
+                    idempotency_key=action_key,
+                    event_type="feishu_card_action",
+                    snapshot={
+                        "action_id": action_id,
+                        "local_date": local_date.isoformat(),
+                    },
+                )
+                if not claimed:
+                    await session.commit()
+                    return None
+
+                await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+                active_plan = await get_active_plan(session, user_id)
+                await upsert_workout_log(
+                    session,
+                    user_id=user_id,
+                    plan_id=active_plan.id if active_plan is not None else None,
+                    day_index=local_date.isoweekday(),
+                    local_date=local_date,
+                    status="skipped",
+                    rpe_score=None,
+                    sets_detail=[],
+                )
+                await session.commit()
+
+            skipped_card = CoachCard(
+                title="已记录今日休息",
+                theme="blue",
+                markdown_body=(
+                    "今天没练完全没关系，已为你记录跳过，不用有任何心理负担。\n\n"
+                    "早点休息把精力充回来，明天状态更好时我们再接着练！"
+                ),
+            )
+            await self.update_card(open_message_id, skipped_card)
+            return skipped_card
 
         logger.warning(
             "收到未知飞书卡片动作: action_id=%s message_id=%s", action_id, open_message_id
@@ -1628,17 +2049,31 @@ class FeishuChannelAdapter:
             async with AsyncSessionLocal() as session:
                 active_plan = await get_active_plan(session, user_id)
                 profile = await get_user_profile(session, user_id)
-            if active_plan is None or not active_plan.workout_plan:
+                if active_plan is not None and active_plan.workout_plan:
+                    tz_name = (
+                        profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                    )
+                    local_date = resolve_local_date(tz_name)
+                    effective_day = await get_effective_day(
+                        session,
+                        user_id,
+                        local_date,
+                        active_plan=active_plan,
+                    )
+                else:
+                    local_date = None
+                    effective_day = None
+            if active_plan is None or not active_plan.workout_plan or local_date is None:
                 prefill = await self._resolve_onboarding_prefill(open_id, user_id)
                 card = build_onboarding_form_card(values=prefill)
             else:
-                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
-                local_date = resolve_local_date(tz_name)
                 workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
                 card = build_today_workout_card(
                     workout_plan,
                     day_index=local_date.isoweekday(),
                     local_date_str=local_date.isoformat(),
+                    today_session=effective_day,
+                    use_explicit_session=True,
                 )
             await self.send_card(open_id, card)
             return card

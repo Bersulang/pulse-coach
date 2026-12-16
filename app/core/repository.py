@@ -16,6 +16,7 @@ from app.core.models import (
     ActivePlan,
     BiometricLog,
     CoachMemory,
+    DailySessionOverride,
     DietLog,
     EventIdempotencyLog,
     FeishuWorkbook,
@@ -27,8 +28,8 @@ from app.core.models import (
 )
 from app.projections.outbox import enqueue_projection
 from app.schemas.diet import LoggingPrecision, MealFoodEstimate
-from app.schemas.fitness import ConfidenceLevel, MealType, UserProfile
-from app.schemas.telemetry import BiometricInput, MemoryCategory, WorkoutLogStatus
+from app.schemas.fitness import ConfidenceLevel, DailyWorkout, MealType, UserProfile, WorkoutPlan
+from app.schemas.telemetry import BiometricInput, MemoryCategory, OverrideMode, WorkoutLogStatus
 
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _USER_THREAD_TTL = timedelta(hours=24)
@@ -635,6 +636,87 @@ async def has_completed_workout_on_date(
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
+async def has_any_workout_log_on_date(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> bool:
+    """检查用户指定自然日是否已有任意训练日志（completed/adjusted/skipped_recovery/skipped）。"""
+    stmt = (
+        select(WorkoutLog.id)
+        .where(
+            WorkoutLog.user_id == user_id,
+            WorkoutLog.local_date == local_date,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def has_any_biometric_on_date(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> bool:
+    """检查用户指定自然日是否已有任意体征日志（用于晨间主动问候去重）。"""
+    stmt = (
+        select(BiometricLog.id)
+        .where(
+            BiometricLog.user_id == user_id,
+            BiometricLog.local_date == local_date,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def get_latest_readiness_score_on_date(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> int | None:
+    """查询用户指定自然日最新一条体征日志的准备度分数（用于服务端红灯安全校验）。"""
+    stmt = (
+        select(BiometricLog.readiness_score)
+        .where(
+            BiometricLog.user_id == user_id,
+            BiometricLog.local_date == local_date,
+            BiometricLog.readiness_score.is_not(None),
+        )
+        .order_by(BiometricLog.recorded_at.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def mark_safety_blocked_day(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+    message: str,
+) -> None:
+    """记录用户指定自然日发生过医疗安全熔断，供按钮防线与主动关怀引擎统一读取。"""
+    await upsert_idempotent_response(
+        session,
+        idempotency_key=f"safety_blocked_day:{user_id}:{local_date.isoformat()}",
+        event_type="safety_blocked_day",
+        snapshot={"message": message, "local_date": local_date.isoformat()},
+    )
+
+
+async def get_safety_blocked_day(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> dict[str, Any] | None:
+    """查询用户指定自然日是否发生过医疗安全熔断，命中返回快照字典。"""
+    return await get_idempotent_response(
+        session,
+        f"safety_blocked_day:{user_id}:{local_date.isoformat()}",
+    )
+
+
 async def get_recent_workout_logs(
     session: AsyncSession,
     user_id: str,
@@ -944,3 +1026,161 @@ async def delete_projection_maps(
             ProjectionMap.entity_id.in_(entity_ids),
         )
     )
+
+
+# =============================================================================
+# M3a: 按自然日存储的日级调课覆盖表与生效课表单一读取真相源
+# =============================================================================
+
+
+async def get_daily_session_override(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> DailySessionOverride | None:
+    """查询用户指定自然日的日级调课覆盖记录。"""
+    stmt = select(DailySessionOverride).where(
+        DailySessionOverride.user_id == user_id,
+        DailySessionOverride.local_date == local_date,
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def list_daily_session_overrides(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    start_date: date,
+    end_date: date,
+) -> dict[date, DailySessionOverride]:
+    """批量查询用户在指定自然日区间内的全部日级调课覆盖，按 local_date 索引。"""
+    stmt = (
+        select(DailySessionOverride)
+        .where(
+            DailySessionOverride.user_id == user_id,
+            DailySessionOverride.local_date >= start_date,
+            DailySessionOverride.local_date <= end_date,
+        )
+        .order_by(DailySessionOverride.local_date.asc())
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return {row.local_date: row for row in rows}
+
+
+def resolve_effective_day_from_plan(
+    workout_plan: WorkoutPlan,
+    local_date: date,
+    override: DailySessionOverride | None,
+    *,
+    active_plan_id: str | None = None,
+) -> DailyWorkout | None:
+    """按统一规则解析指定日期的生效课表：命中同计划非 keep 覆盖则返回覆盖课表，否则回落周模板。"""
+    template_day = next(
+        (day for day in workout_plan.weekly_schedule if day.day_index == local_date.isoweekday()),
+        None,
+    )
+    if override is not None and (active_plan_id is None or override.plan_id == active_plan_id):
+        if override.mode == "keep":
+            return template_day
+        return DailyWorkout.model_validate(override.adjusted_day)
+    return template_day
+
+
+async def get_effective_day(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+    *,
+    active_plan: ActivePlan | None = None,
+) -> DailyWorkout | None:
+    """单一真相源：读取用户某自然日的生效训练课表（覆盖优先，否则回落周模板）。"""
+    plan = active_plan if active_plan is not None else await get_active_plan(session, user_id)
+    if plan is None or not plan.workout_plan:
+        return None
+    workout_plan = WorkoutPlan.model_validate(plan.workout_plan)
+    override = await get_daily_session_override(session, user_id, local_date)
+    return resolve_effective_day_from_plan(
+        workout_plan,
+        local_date,
+        override,
+        active_plan_id=plan.id,
+    )
+
+
+async def upsert_daily_session_override(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+    plan_id: str,
+    plan_version: int,
+    mode: OverrideMode,
+    original_day: DailyWorkout,
+    adjusted_day: DailyWorkout,
+    source: str = "readiness_auto",
+) -> DailySessionOverride:
+    """按 (user_id, local_date) 原子写入日级调课覆盖，并在同一事务内入队训练本/日历投影。"""
+    now = datetime.now(UTC)
+    original_dump = original_day.model_dump(mode="json")
+    adjusted_dump = adjusted_day.model_dump(mode="json")
+    stmt = (
+        pg_insert(DailySessionOverride)
+        .values(
+            id=f"ovr_{uuid4().hex[:12]}",
+            user_id=user_id,
+            local_date=local_date,
+            plan_id=plan_id,
+            plan_version=plan_version,
+            mode=mode,
+            original_day=original_dump,
+            adjusted_day=adjusted_dump,
+            source=source,
+            created_at=now,
+            updated_at=now,
+        )
+        .on_conflict_do_update(
+            constraint="uq_daily_session_overrides_user_date",
+            set_={
+                "plan_id": plan_id,
+                "plan_version": plan_version,
+                "mode": mode,
+                "original_day": original_dump,
+                "adjusted_day": adjusted_dump,
+                "source": source,
+                "updated_at": now,
+            },
+        )
+        .returning(DailySessionOverride)
+    )
+    row = (
+        await session.scalars(
+            select(DailySessionOverride)
+            .from_statement(stmt)
+            .execution_options(populate_existing=True)
+        )
+    ).one()
+
+    # 同事务入队训练本与日历同步；日级调课不递增 plan_version，也不触发 pin_refresh
+    if _should_enqueue_workbook(user_id):
+        await enqueue_projection(
+            session,
+            job_type="workbook_sync_plan",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "daily_override",
+                "entity_id": local_date.isoformat(),
+            },
+            dedupe_key=f"workbook_sync_plan:{user_id}",
+        )
+    if _should_enqueue_calendar(user_id):
+        await enqueue_projection(
+            session,
+            job_type="calendar_sync_plan",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "daily_override",
+                "entity_id": local_date.isoformat(),
+            },
+            dedupe_key=f"calendar_sync_plan:{user_id}",
+        )
+    return row

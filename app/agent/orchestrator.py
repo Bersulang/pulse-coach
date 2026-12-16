@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -8,30 +8,23 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.graphs.adaptive_loops import build_daily_autoregulation_graph
 from app.agent.graphs.vision_diet import evaluate_daily_budget
 from app.common.security import ByokCredentials, validate_image_upload
+from app.core.daily_adapt import run_daily_adapt_service
 from app.core.llm import get_llm
-from app.core.models import BiometricLog
 from app.core.repository import (
     add_coach_memory,
     ensure_user,
     get_active_plan,
     get_daily_diet_logs,
-    get_recent_biometric_logs,
-    get_recent_workout_logs,
     get_user_profile,
-    has_completed_workout_on_date,
+    mark_safety_blocked_day,
     resolve_local_date,
-    update_active_plan_with_optimistic_lock,
-    upsert_biometric_log,
 )
-from app.schemas.fitness import MealType, WorkoutPlan
-from app.schemas.telemetry import BiometricInput, DailyAdaptResult, MemoryCategory
+from app.schemas.fitness import MealType
+from app.schemas.telemetry import BiometricInput, MemoryCategory
 from app.tools.diet_vision import analyze_meal_photo
 from app.tools.safety import evaluate_safety_triage
-
-_daily_graph = build_daily_autoregulation_graph()
 
 _TELEMETRY_PREFIX = re.compile(r"^#telemetry(?:\s+|$)", re.IGNORECASE)
 _KV_FIELD_ALIASES: dict[str, str] = {
@@ -179,41 +172,6 @@ def _classify_memory_category(text: str) -> MemoryCategory:
     return "general"
 
 
-def _count_consecutive_red_days(
-    recent_bios: list[BiometricLog],
-    today: date,
-) -> int:
-    """统计截止昨日连续处于红灯区（readiness_score < 50）的天数。"""
-    scores_by_date: dict[date, int] = {}
-    for row in recent_bios:
-        if row.local_date < today and row.readiness_score is not None:
-            prev = scores_by_date.get(row.local_date)
-            scores_by_date[row.local_date] = (
-                min(prev, row.readiness_score) if prev is not None else row.readiness_score
-            )
-
-    streak = 0
-    cursor = today - timedelta(days=1)
-    while cursor in scores_by_date and scores_by_date[cursor] < 50:
-        streak += 1
-        cursor -= timedelta(days=1)
-    return streak
-
-
-def _serialize_biometrics(rows: list[BiometricLog]) -> list[dict[str, Any]]:
-    return [
-        {
-            "local_date": row.local_date,
-            "hrv": float(row.hrv) if row.hrv is not None else None,
-            "rhr": row.rhr,
-            "sleep_hours": float(row.sleep_hours) if row.sleep_hours is not None else None,
-            "weight_kg": float(row.weight_kg) if row.weight_kg is not None else None,
-            "readiness_score": row.readiness_score,
-        }
-        for row in rows
-    ]
-
-
 async def _run_daily_telemetry_flow(
     session: AsyncSession,
     *,
@@ -221,78 +179,19 @@ async def _run_daily_telemetry_flow(
     bio: BiometricInput,
     is_sandbox: bool,
 ) -> CoachReply:
-    """公共日级体征入库 + DailyAutoregulationGraph + 乐观锁落库流程。"""
-    await ensure_user(session, user_id, is_sandbox=is_sandbox)
-    profile = await get_user_profile(session, user_id)
-    active_plan = await get_active_plan(session, user_id)
-
-    tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
-    local_date = resolve_local_date(tz_name, bio.local_date)
-    today_day_index = local_date.isoweekday()
-
-    recent_bios = await get_recent_biometric_logs(session, user_id, end_date=local_date, days=14)
-    recent_workouts = await get_recent_workout_logs(session, user_id, end_date=local_date, days=14)
-    already_completed = await has_completed_workout_on_date(session, user_id, local_date)
-
-    previous_readiness_score: int | None = None
-    for row in recent_bios:
-        if row.local_date == local_date and row.readiness_score is not None:
-            previous_readiness_score = row.readiness_score
-
-    prev_workout_rpe: int | None = None
-    for wlog in reversed(recent_workouts):
-        if wlog.local_date < local_date and wlog.rpe_score is not None:
-            prev_workout_rpe = wlog.rpe_score
-            break
-
-    active_workout_plan = (
-        WorkoutPlan.model_validate(active_plan.workout_plan)
-        if (active_plan is not None and active_plan.workout_plan)
-        else None
+    """公共日级体征评估与按日覆盖落库流程（严禁改写周模板）。"""
+    daily_res = await run_daily_adapt_service(
+        session,
+        user_id=user_id,
+        is_sandbox=is_sandbox,
+        bio=bio,
+        override_source="readiness_auto",
     )
-
-    graph_out = await _daily_graph.ainvoke(
-        {
-            "local_date": local_date,
-            "today_day_index": today_day_index,
-            "today_input": bio.model_copy(update={"local_date": local_date}),
-            "user_profile": profile,
-            "active_workout_plan": active_workout_plan,
-            "history_biometrics": _serialize_biometrics(recent_bios),
-            "previous_readiness_score": previous_readiness_score,
-            "prev_workout_rpe": prev_workout_rpe,
-            "already_completed_today": already_completed,
-            "consecutive_red_days": _count_consecutive_red_days(recent_bios, local_date),
-        }
-    )
-
-    daily_res: DailyAdaptResult = graph_out["result"]
     if daily_res.safety_blocked:
         return CoachReply(
             intent="safety_blocked",
             text=daily_res.safety_message or daily_res.adjustment_summary,
         )
-
-    await upsert_biometric_log(
-        session,
-        user_id=user_id,
-        local_date=local_date,
-        data=bio.model_copy(update={"local_date": local_date}),
-        readiness_score=daily_res.readiness.score if daily_res.readiness is not None else None,
-    )
-
-    updated_workout_plan: WorkoutPlan | None = graph_out.get("updated_workout_plan")
-    if daily_res.plan_adjusted and updated_workout_plan is not None and active_plan is not None:
-        new_version = await update_active_plan_with_optimistic_lock(
-            session,
-            plan_id=active_plan.id,
-            user_id=user_id,
-            expected_version=active_plan.plan_version,
-            workout_plan=updated_workout_plan.model_dump(mode="json"),
-        )
-        daily_res = daily_res.model_copy(update={"plan_version": new_version})
-
-    await session.commit()
     return CoachReply(
         intent="telemetry",
         text=daily_res.adjustment_summary,
@@ -311,9 +210,19 @@ async def handle_coach_message(
     byok: ByokCredentials | None = None,
 ) -> CoachReply:
     """统一单聊天窗口路由器：安全前置 → 体征指令 → 识图估算 → 预算/记忆/疲劳快路 → 帮助。"""
-    # Step 1 (0 Token): 永远优先执行医疗安全分诊闸门
+    # Step 1 (0 Token): 永远优先执行医疗安全分诊闸门，并持久化当日熔断标记
     triage = evaluate_safety_triage(raw_text=text)
     if triage.blocked:
+        profile = await get_user_profile(session, user_id)
+        tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+        local_date = resolve_local_date(tz_name)
+        await mark_safety_blocked_day(
+            session,
+            user_id=user_id,
+            local_date=local_date,
+            message=triage.message or "检测到运动医疗高危风险，请先停止训练并咨询医生。",
+        )
+        await session.commit()
         return CoachReply(intent="safety_blocked", text=triage.message or "")
 
     stripped = text.strip()

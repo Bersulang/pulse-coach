@@ -12,6 +12,8 @@ from app.core.repository import (
     get_idempotent_response,
     get_projection_map,
     get_user_profile,
+    list_daily_session_overrides,
+    resolve_effective_day_from_plan,
     resolve_local_date,
     save_idempotent_response,
     upsert_projection_map,
@@ -23,7 +25,7 @@ from app.projections.capabilities import (
 )
 from app.projections.outbox import OutboxWorker
 from app.projections.pin_client import PinClient
-from app.schemas.fitness import WorkoutPlan
+from app.schemas.fitness import DailyWorkout, WorkoutPlan
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,7 @@ def build_weekly_schedule_card(
     week_start: date,
     plan_version: int,
     workbook_url: str | None = None,
+    effective_days: dict[date, DailyWorkout | None] | None = None,
 ) -> CoachCard:
     """构建「本周课表」卡片（周一至周日，标注训练日与休息日，附训练本链接）。"""
     week_end = week_start + timedelta(days=6)
@@ -72,7 +75,10 @@ def build_weekly_schedule_card(
         cur = week_start + timedelta(days=offset)
         day_idx = cur.isoweekday()
         label = f"{cur.strftime('%m-%d')} {_WEEKDAY_CN[day_idx]}"
-        daily = by_weekday.get(day_idx)
+        if effective_days is not None and cur in effective_days:
+            daily = effective_days[cur]
+        else:
+            daily = by_weekday.get(day_idx)
         if daily is None:
             lines.append(f"- **{label}**：休息恢复日")
         else:
@@ -153,11 +159,27 @@ class PinProjector:
             workbook_url = wb.url if (wb is not None and wb.url) else None
             week_start = today - timedelta(days=today.isoweekday() - 1)
             workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
+            overrides_by_date = await list_daily_session_overrides(
+                session,
+                user_id,
+                start_date=week_start,
+                end_date=week_start + timedelta(days=6),
+            )
+            effective_days = {
+                week_start + timedelta(days=offset): resolve_effective_day_from_plan(
+                    workout_plan,
+                    week_start + timedelta(days=offset),
+                    overrides_by_date.get(week_start + timedelta(days=offset)),
+                    active_plan_id=active_plan.id,
+                )
+                for offset in range(7)
+            }
             card = build_weekly_schedule_card(
                 workout_plan,
                 week_start=week_start,
                 plan_version=active_plan.plan_version,
                 workbook_url=workbook_url,
+                effective_days=effective_days,
             )
             sent_id = await self._client.send_card(open_id, card)
             if not sent_id:

@@ -14,7 +14,14 @@ from app.schemas.fitness import ConfidenceLevel, DailyWorkout, MuscleGroup
 BiometricSource = Literal["apple_watch", "mock_panel", "manual_checkin", "nlp_inferred"]
 ReadinessZone = Literal["green", "yellow", "red"]
 ReadinessLevel = Literal["A", "B", "C"]
-WorkoutLogStatus = Literal["completed", "adjusted", "skipped_recovery"]
+OverrideMode = Literal["deload", "active_recovery", "keep"]
+WorkoutLogStatus = Literal["completed", "adjusted", "skipped_recovery", "skipped"]
+ProactiveEventType = Literal[
+    "morning_checkin",
+    "inactivity_care",
+    "evening_check",
+    "weekly_digest",
+]
 ProgressionAction = Literal["progress", "maintain", "deload", "diet_break"]
 MemoryCategory = Literal[
     "food_preference",
@@ -184,7 +191,7 @@ class HeartbeatEvent(BaseModel):
     """单用户单次主动式心跳评估事件。"""
 
     user_id: str
-    event_type: Literal["morning_readiness", "inactivity_care", "weekly_digest"]
+    event_type: ProactiveEventType
     sent: bool
     reason: str
     message: str = ""

@@ -1,25 +1,33 @@
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.graphs.vision_diet import evaluate_daily_budget
+from app.core.database import AsyncSessionLocal
 from app.core.models import ActivePlan, EventIdempotencyLog
 from app.core.repository import (
+    claim_idempotency_key,
     get_active_plan,
+    get_daily_diet_logs,
+    get_effective_day,
     get_idempotent_response,
     get_recent_biometric_logs,
     get_recent_diet_logs,
     get_recent_workout_logs,
+    get_safety_blocked_day,
     get_user_profile,
-    has_completed_workout_on_date,
+    has_any_biometric_on_date,
+    has_any_workout_log_on_date,
     list_active_non_sandbox_users,
-    save_idempotent_response,
+    upsert_idempotent_response,
 )
+from app.projections.outbox import OutboxWorker
 from app.schemas.fitness import GoalPolicy, UserProfile
-from app.schemas.telemetry import HeartbeatEvent, HeartbeatResult
+from app.schemas.telemetry import HeartbeatEvent, HeartbeatResult, ProactiveEventType
 from app.tools.metabolism import build_goal_policy
 from app.tools.progression import evaluate_weekly_adaptation
 
@@ -29,7 +37,12 @@ MAX_DAILY_PROACTIVE_MESSAGES = 3
 INACTIVITY_DAYS_THRESHOLD = 3
 
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
-_ProactiveEventType = Literal["morning_readiness", "inactivity_care", "weekly_digest"]
+
+# 返回非空 message_id / True 视为发送成功；返回 None / False 视为发送失败（绝不写冷却键）
+ProactiveNotifyFn = Callable[
+    [str, ProactiveEventType, str, dict[str, Any]],
+    Awaitable[str | bool | None],
+]
 
 
 def _resolve_timezone(timezone_name: str) -> ZoneInfo:
@@ -104,14 +117,311 @@ def _resolve_goal_policy(active_plan: ActivePlan, profile: UserProfile) -> GoalP
     return None
 
 
+async def _claim_proactive_cooldown(
+    cooldown_key: str,
+    event_type: ProactiveEventType,
+    message: str,
+    payload: dict[str, Any],
+) -> bool:
+    """独立短事务原子占位冷却键（status=pending），杜绝多协程并发重复发送。"""
+    async with AsyncSessionLocal() as claim_session:
+        claimed = await claim_idempotency_key(
+            claim_session,
+            idempotency_key=cooldown_key,
+            event_type=f"proactive_{event_type}",
+            snapshot={"status": "pending", "message": message, "payload": payload},
+        )
+        await claim_session.commit()
+        return claimed
+
+
+async def _finalize_proactive_cooldown(
+    cooldown_key: str,
+    event_type: ProactiveEventType,
+    message: str,
+    payload: dict[str, Any],
+) -> None:
+    """发送成功后将冷却键状态更新为 sent。"""
+    async with AsyncSessionLocal() as fin_session:
+        await upsert_idempotent_response(
+            fin_session,
+            idempotency_key=cooldown_key,
+            event_type=f"proactive_{event_type}",
+            snapshot={"status": "sent", "message": message, "payload": payload},
+        )
+        await fin_session.commit()
+
+
+async def _release_proactive_cooldown(cooldown_key: str) -> None:
+    """发送失败或抛错时删除 pending 占位键，确保下次触发可正常重试补发。"""
+    async with AsyncSessionLocal() as rel_session:
+        await rel_session.execute(
+            delete(EventIdempotencyLog).where(EventIdempotencyLog.idempotency_key == cooldown_key)
+        )
+        await rel_session.commit()
+
+
+async def _dispatch_proactive_event(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    today: date,
+    event_type: ProactiveEventType,
+    message: str,
+    payload: dict[str, Any],
+    notify_fn: ProactiveNotifyFn | None,
+    sent_today: int | None = None,
+) -> HeartbeatEvent:
+    """统一下发主动事件：每日上限 → 原子占位（防并发重发）→ 发送 → 成功转 sent / 失败删占位。"""
+    current_sent = (
+        sent_today
+        if sent_today is not None
+        else await count_daily_proactive_sent(session, user_id, today)
+    )
+    if current_sent >= MAX_DAILY_PROACTIVE_MESSAGES:
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type=event_type,
+            sent=False,
+            reason="daily_cap_reached",
+        )
+
+    cooldown_key = f"proactive:{user_id}:{today.isoformat()}:{event_type}"
+    if await get_idempotent_response(session, cooldown_key) is not None:
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type=event_type,
+            sent=False,
+            reason="cooldown",
+        )
+
+    claimed = await _claim_proactive_cooldown(cooldown_key, event_type, message, payload)
+    if not claimed:
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type=event_type,
+            sent=False,
+            reason="cooldown",
+        )
+
+    # 先占位再发送；返回 None / False 或抛错时立即删除占位键，保证下次可重试补发
+    if notify_fn is not None:
+        try:
+            send_result = await notify_fn(user_id, event_type, message, payload)
+        except Exception:
+            await _release_proactive_cooldown(cooldown_key)
+            raise
+        if not send_result:
+            await _release_proactive_cooldown(cooldown_key)
+            return HeartbeatEvent(
+                user_id=user_id,
+                event_type=event_type,
+                sent=False,
+                reason="send_failed",
+            )
+
+    await _finalize_proactive_cooldown(cooldown_key, event_type, message, payload)
+    return HeartbeatEvent(
+        user_id=user_id,
+        event_type=event_type,
+        sent=True,
+        reason="dispatched",
+        message=message,
+    )
+
+
+async def dispatch_morning_checkin(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    now_utc: datetime | None = None,
+    notify_fn: ProactiveNotifyFn | None = None,
+) -> HeartbeatEvent | None:
+    """晨间主动问候（07:30）：仅今日为训练日且尚无今日体征记录时发出问候表单卡。"""
+    effective_now = _normalize_utc(now_utc)
+    profile = await get_user_profile(session, user_id)
+    tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
+    if is_quiet_hours(tz_name, effective_now):
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type="morning_checkin",
+            sent=False,
+            reason="quiet_hours",
+        )
+
+    today = effective_now.astimezone(_resolve_timezone(tz_name)).date()
+    if await get_safety_blocked_day(session, user_id, today) is not None:
+        return None
+    active_plan = await get_active_plan(session, user_id)
+    effective_day = await get_effective_day(session, user_id, today, active_plan=active_plan)
+    if effective_day is None:
+        return None
+    if await has_any_biometric_on_date(session, user_id, today):
+        return None
+
+    message = (
+        f"早安！今日训练安排：{effective_day.focus}。"
+        "花 10 秒填写晨间状态签到，我来帮你确认今天是否需要微调。"
+    )
+    payload = {
+        "local_date": today.isoformat(),
+        "today_focus": effective_day.focus,
+    }
+    return await _dispatch_proactive_event(
+        session,
+        user_id=user_id,
+        today=today,
+        event_type="morning_checkin",
+        message=message,
+        payload=payload,
+        notify_fn=notify_fn,
+    )
+
+
+async def dispatch_inactivity_care(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    now_utc: datetime | None = None,
+    explicit_now: bool = False,
+    notify_fn: ProactiveNotifyFn | None = None,
+) -> HeartbeatEvent | None:
+    """连续断更温和关怀（12:00）：近 3 天无训练且无饮食记录、且存在满足条件的生效计划时发出。"""
+    effective_now = _normalize_utc(now_utc)
+    profile = await get_user_profile(session, user_id)
+    tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
+    if is_quiet_hours(tz_name, effective_now):
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type="inactivity_care",
+            sent=False,
+            reason="quiet_hours",
+        )
+
+    today = effective_now.astimezone(_resolve_timezone(tz_name)).date()
+    active_plan = await get_active_plan(session, user_id)
+    if not _is_plan_eligible_for_inactivity(
+        active_plan,
+        effective_now,
+        explicit_now=explicit_now,
+    ):
+        return None
+
+    recent_workouts = await get_recent_workout_logs(
+        session,
+        user_id,
+        end_date=today,
+        days=INACTIVITY_DAYS_THRESHOLD,
+    )
+    recent_diets = await get_recent_diet_logs(
+        session,
+        user_id,
+        end_date=today,
+        days=INACTIVITY_DAYS_THRESHOLD,
+    )
+    if recent_workouts or recent_diets:
+        return None
+
+    care_msg = (
+        "最近几天比较忙吗？偶尔中断完全没关系，不需要有心理负担。"
+        "随时可以从一次 15 分钟轻松热身或拍一餐饭重新开启节奏，我一直在这儿陪你。"
+    )
+    return await _dispatch_proactive_event(
+        session,
+        user_id=user_id,
+        today=today,
+        event_type="inactivity_care",
+        message=care_msg,
+        payload={"local_date": today.isoformat()},
+        notify_fn=notify_fn,
+    )
+
+
+async def dispatch_evening_check(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    now_utc: datetime | None = None,
+    notify_fn: ProactiveNotifyFn | None = None,
+) -> HeartbeatEvent | None:
+    """晚间合并卡片（21:00）：训练日未打卡提示 + 当日饮食小结二合一；无内容可报时不发空卡。"""
+    effective_now = _normalize_utc(now_utc)
+    profile = await get_user_profile(session, user_id)
+    tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
+    if is_quiet_hours(tz_name, effective_now):
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type="evening_check",
+            sent=False,
+            reason="quiet_hours",
+        )
+
+    today = effective_now.astimezone(_resolve_timezone(tz_name)).date()
+    safety_blocked_today = await get_safety_blocked_day(session, user_id, today) is not None
+    active_plan = await get_active_plan(session, user_id)
+    effective_day = await get_effective_day(session, user_id, today, active_plan=active_plan)
+    has_workout_log = await has_any_workout_log_on_date(session, user_id, today)
+    need_workout_checkin = (
+        not safety_blocked_today and effective_day is not None and not has_workout_log
+    )
+
+    today_diets = await get_daily_diet_logs(session, user_id, today)
+    diet_summary: str | None = None
+    if today_diets:
+        budget, _ = evaluate_daily_budget(
+            local_date=today,
+            timezone_name=tz_name,
+            daily_logs=today_diets,
+            active_plan=active_plan,
+        )
+        if budget.budget_status == "no_plan" or budget.remaining_calories is None:
+            diet_summary = (
+                f"**今日饮食小结：**已记录摄入 **{budget.consumed_calories:.0f} kcal**"
+                f"（蛋白 {budget.consumed_protein_g:.1f}g）。"
+            )
+        else:
+            diet_summary = (
+                f"**今日饮食小结：**目标 {budget.target_calories:.0f} kcal，"
+                f"已记录摄入 **{budget.consumed_calories:.0f} kcal**"
+                f"（蛋白 {budget.consumed_protein_g:.1f}g），"
+                f"剩余 **{budget.remaining_calories:.0f} kcal**。"
+            )
+
+    if not need_workout_checkin and diet_summary is None:
+        return None
+
+    parts: list[str] = []
+    if need_workout_checkin and effective_day is not None:
+        parts.append(f"今天练了吗（{effective_day.focus}）？")
+    if diet_summary:
+        parts.append(diet_summary)
+    message = "\n".join(parts)
+
+    payload = {
+        "local_date": today.isoformat(),
+        "need_workout_checkin": need_workout_checkin,
+        "today_focus": effective_day.focus if effective_day is not None else None,
+        "diet_summary": diet_summary,
+    }
+    return await _dispatch_proactive_event(
+        session,
+        user_id=user_id,
+        today=today,
+        event_type="evening_check",
+        message=message,
+        payload=payload,
+        notify_fn=notify_fn,
+    )
+
+
 async def run_proactive_heartbeat(
     session: AsyncSession,
     *,
     now_utc: datetime | None = None,
     user_ids: Sequence[str] | None = None,
-    notify_fn: Callable[[str, str, str], Awaitable[None]] | None = None,
+    notify_fn: ProactiveNotifyFn | None = None,
 ) -> HeartbeatResult:
-    """执行主动式心跳扫描：遵守当地静默期、每日 3 条封顶与同事件 24h 冷却去重。"""
+    """执行主动式心跳扫描：与进程内 Outbox 共享静默期、每日 3 条封顶与冷却键去重。"""
     explicit_now = now_utc is not None
     effective_now = _normalize_utc(now_utc)
 
@@ -127,6 +437,17 @@ async def run_proactive_heartbeat(
     events: list[HeartbeatEvent] = []
     any_saved = False
 
+    def _record_event(evt: HeartbeatEvent | None) -> None:
+        nonlocal notifications_sent, skipped_cooldown, any_saved
+        if evt is None:
+            return
+        events.append(evt)
+        if evt.sent:
+            notifications_sent += 1
+            any_saved = True
+        elif evt.reason == "cooldown":
+            skipped_cooldown += 1
+
     for uid in target_user_ids:
         profile = await get_user_profile(session, uid)
         tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
@@ -136,7 +457,7 @@ async def run_proactive_heartbeat(
             events.append(
                 HeartbeatEvent(
                     user_id=uid,
-                    event_type="morning_readiness",
+                    event_type="morning_checkin",
                     sent=False,
                     reason="quiet_hours",
                 )
@@ -145,116 +466,39 @@ async def run_proactive_heartbeat(
 
         local_now = effective_now.astimezone(_resolve_timezone(tz_name))
         today = local_now.date()
-        sent_today = await count_daily_proactive_sent(session, uid, today)
 
-        async def _try_dispatch(
-            event_type: _ProactiveEventType,
-            message: str,
-            *,
-            _uid: str = uid,
-            _today: date = today,
-        ) -> bool:
-            nonlocal sent_today, notifications_sent, skipped_cooldown, any_saved
-
-            if sent_today >= MAX_DAILY_PROACTIVE_MESSAGES:
-                events.append(
-                    HeartbeatEvent(
-                        user_id=_uid,
-                        event_type=event_type,
-                        sent=False,
-                        reason="daily_cap_reached",
-                    )
-                )
-                return False
-
-            cooldown_key = f"proactive:{_uid}:{_today.isoformat()}:{event_type}"
-            if await get_idempotent_response(session, cooldown_key) is not None:
-                skipped_cooldown += 1
-                events.append(
-                    HeartbeatEvent(
-                        user_id=_uid,
-                        event_type=event_type,
-                        sent=False,
-                        reason="cooldown",
-                    )
-                )
-                return False
-
-            await save_idempotent_response(
+        # Trigger 1: 晨间主动问候（当地 07:30 ~ 14:59，且今日为训练日无体征记录）
+        if local_now.hour < 15:
+            morning_evt = await dispatch_morning_checkin(
                 session,
-                idempotency_key=cooldown_key,
-                event_type=f"proactive_{event_type}",
-                snapshot={"message": message},
+                user_id=uid,
+                now_utc=effective_now,
+                notify_fn=notify_fn,
             )
-            any_saved = True
-            if notify_fn is not None:
-                await notify_fn(_uid, event_type, message)
-
-            sent_today += 1
-            notifications_sent += 1
-            events.append(
-                HeartbeatEvent(
-                    user_id=_uid,
-                    event_type=event_type,
-                    sent=True,
-                    reason="dispatched",
-                    message=message,
-                )
-            )
-            return True
-
-        active_plan = await get_active_plan(session, uid)
-
-        # Trigger 1: 早间低准备度主动关怀（今日未完成训练且准备度 < 75）
-        today_bios = await get_recent_biometric_logs(session, uid, end_date=today, days=1)
-        low_scores = [
-            bio.readiness_score
-            for bio in today_bios
-            if bio.readiness_score is not None and bio.readiness_score < 75
-        ]
-        if low_scores and not await has_completed_workout_on_date(session, uid, today):
-            min_score = min(low_scores)
-            if min_score < 50:
-                readiness_msg = (
-                    f"早安！监测到你今日恢复准备度偏低（{min_score} 分），"
-                    "建议优先安排轻松步行或动态拉伸；如果身体疲惫，直接回复我为你顺延主课。"
-                )
-            else:
-                readiness_msg = (
-                    f"早安！监测到你今日恢复准备度为 {min_score} 分（略偏疲劳），"
-                    "建议今日适当缩减组数并控制强度，随时告诉我你的体感状态。"
-                )
-            await _try_dispatch("morning_readiness", readiness_msg)
+            _record_event(morning_evt)
 
         # Trigger 2: 连续断更温和关怀（近 3 天无训练与饮食记录且存在生效计划）
-        recent_workouts = await get_recent_workout_logs(
+        inactivity_evt = await dispatch_inactivity_care(
             session,
-            uid,
-            end_date=today,
-            days=INACTIVITY_DAYS_THRESHOLD,
+            user_id=uid,
+            now_utc=effective_now,
+            explicit_now=explicit_now,
+            notify_fn=notify_fn,
         )
-        recent_diets = await get_recent_diet_logs(
-            session,
-            uid,
-            end_date=today,
-            days=INACTIVITY_DAYS_THRESHOLD,
-        )
-        if (
-            not recent_workouts
-            and not recent_diets
-            and _is_plan_eligible_for_inactivity(
-                active_plan,
-                effective_now,
-                explicit_now=explicit_now,
-            )
-        ):
-            care_msg = (
-                "最近几天比较忙吗？偶尔中断完全没关系，不需要有心理负担。"
-                "随时可以从一次 15 分钟轻松热身或拍一餐饭重新开启节奏，我一直在这儿陪你。"
-            )
-            await _try_dispatch("inactivity_care", care_msg)
+        _record_event(inactivity_evt)
 
-        # Trigger 3: 周日晚间复盘简报（当地时间周日 19:00 及以后）
+        # Trigger 3: 晚间合并卡片（当地 21:00 及以后）
+        if local_now.hour >= 21:
+            evening_evt = await dispatch_evening_check(
+                session,
+                user_id=uid,
+                now_utc=effective_now,
+                notify_fn=notify_fn,
+            )
+            _record_event(evening_evt)
+
+        # Trigger 4: 周日晚间复盘简报（当地时间周日 19:00 及以后）
+        active_plan = await get_active_plan(session, uid)
         if (
             local_now.weekday() == 6
             and local_now.hour >= 19
@@ -298,7 +542,16 @@ async def run_proactive_heartbeat(
                     workout_logs=workout_14d,
                 )
                 digest_msg = f"【周日复盘简报】{weekly_res.summary_message}"
-                await _try_dispatch("weekly_digest", digest_msg)
+                weekly_evt = await _dispatch_proactive_event(
+                    session,
+                    user_id=uid,
+                    today=today,
+                    event_type="weekly_digest",
+                    message=digest_msg,
+                    payload={"local_date": today.isoformat()},
+                    notify_fn=notify_fn,
+                )
+                _record_event(weekly_evt)
 
     if any_saved:
         await session.commit()
@@ -310,3 +563,65 @@ async def run_proactive_heartbeat(
         skipped_cooldown=skipped_cooldown,
         events=events,
     )
+
+
+def _parse_job_now_utc(payload: dict[str, Any]) -> datetime:
+    raw = str(payload.get("now_utc") or "").strip()
+    if raw:
+        try:
+            return _normalize_utc(datetime.fromisoformat(raw))
+        except ValueError:
+            pass
+    return datetime.now(UTC)
+
+
+def register_proactive_handlers(
+    worker: OutboxWorker,
+    *,
+    notify_fn: ProactiveNotifyFn,
+) -> None:
+    """将进程内主动关怀任务（晨间问候 / 断更关怀 / 晚间卡片）注册到 OutboxWorker。"""
+
+    async def _handle_morning_checkin(session: AsyncSession, payload: dict[str, Any]) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        if not user_id:
+            return
+        evt = await dispatch_morning_checkin(
+            session,
+            user_id=user_id,
+            now_utc=_parse_job_now_utc(payload),
+            notify_fn=notify_fn,
+        )
+        if evt is not None and evt.reason == "send_failed":
+            raise RuntimeError("晨间主动问候卡片发送失败")
+
+    async def _handle_inactivity_check(session: AsyncSession, payload: dict[str, Any]) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        if not user_id:
+            return
+        evt = await dispatch_inactivity_care(
+            session,
+            user_id=user_id,
+            now_utc=_parse_job_now_utc(payload),
+            explicit_now=bool(payload.get("explicit_now", False)),
+            notify_fn=notify_fn,
+        )
+        if evt is not None and evt.reason == "send_failed":
+            raise RuntimeError("连续断更关怀卡片发送失败")
+
+    async def _handle_evening_check(session: AsyncSession, payload: dict[str, Any]) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        if not user_id:
+            return
+        evt = await dispatch_evening_check(
+            session,
+            user_id=user_id,
+            now_utc=_parse_job_now_utc(payload),
+            notify_fn=notify_fn,
+        )
+        if evt is not None and evt.reason == "send_failed":
+            raise RuntimeError("晚间打卡与饮食小结卡片发送失败")
+
+    worker.register_handler("proactive_morning_checkin", _handle_morning_checkin)
+    worker.register_handler("proactive_inactivity_check", _handle_inactivity_check)
+    worker.register_handler("proactive_evening_check", _handle_evening_check)

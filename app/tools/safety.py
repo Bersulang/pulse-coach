@@ -7,7 +7,7 @@ from app.schemas.fitness import MedicalRedFlag, UserProfile
 # 原文高危症状关键词映射：用于防 Prompt 注入绕过 LLM 抽取，并覆盖跨链路自然语言反馈
 _RED_FLAG_PATTERNS: dict[MedicalRedFlag, tuple[re.Pattern[str], ...]] = {
     "chest_pain_or_dizziness": (
-        re.compile(r"胸痛|胸口痛|胸闷痛|心绞痛|晕厥|昏厥|运动后头晕|眼前发黑"),
+        re.compile(r"胸痛|胸口痛|胸口疼|胸疼|胸闷痛|心绞痛|晕厥|昏厥|运动后头晕|眼前发黑"),
         re.compile(r"\b(chest\s+pain|angina|fainting|syncope|dizziness)\b", re.IGNORECASE),
     ),
     "uncontrolled_hypertension": (

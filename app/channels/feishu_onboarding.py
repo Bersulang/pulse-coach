@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.agent.nodes.intake import UserProfilePatch
 from app.channels.base import CoachCard, QuickAction
 from app.schemas.fitness import (
+    DailyWorkout,
     DietPlan,
     EquipmentTag,
     GoalType,
@@ -603,13 +604,16 @@ def build_today_workout_card(
     *,
     day_index: int,
     local_date_str: str,
+    today_session: DailyWorkout | None = None,
+    use_explicit_session: bool = False,
 ) -> CoachCard:
-    """构建「今日课表」卡片。"""
+    """构建「今日课表」卡片（支持直接传入按日解析后的生效课表）。"""
     weekday = _WEEKDAY_CN.get(day_index, f"Day {day_index}")
-    today_session = next(
-        (day for day in workout_plan.weekly_schedule if day.day_index == day_index),
-        None,
-    )
+    if not use_explicit_session and today_session is None:
+        today_session = next(
+            (day for day in workout_plan.weekly_schedule if day.day_index == day_index),
+            None,
+        )
     if today_session is None:
         upcoming = "、".join(
             _WEEKDAY_CN.get(day.day_index, f"Day {day.day_index}")

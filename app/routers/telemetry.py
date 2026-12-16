@@ -1,15 +1,12 @@
 import hmac
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.graphs.adaptive_loops import (
-    build_daily_autoregulation_graph,
-    build_weekly_adaptation_graph,
-)
+from app.agent.graphs.adaptive_loops import build_weekly_adaptation_graph
 from app.agent.orchestrator import CoachReply, handle_coach_message
 from app.channels.feishu import FeishuChannelAdapter, build_proactive_card
 from app.common.exceptions import AppException, ErrorCode
@@ -20,8 +17,9 @@ from app.common.security import (
     resolve_principal,
 )
 from app.core.config import settings
+from app.core.daily_adapt import run_daily_adapt_service, serialize_biometrics
 from app.core.database import get_db_session
-from app.core.models import ActivePlan, BiometricLog
+from app.core.models import ActivePlan
 from app.core.proactive import run_proactive_heartbeat
 from app.core.repository import (
     ensure_user,
@@ -30,16 +28,14 @@ from app.core.repository import (
     get_recent_diet_logs,
     get_recent_workout_logs,
     get_user_profile,
-    has_completed_workout_on_date,
     list_coach_memories,
     resolve_local_date,
     resolve_user_by_webhook_token,
     rotate_webhook_token,
     update_active_plan_with_optimistic_lock,
-    upsert_biometric_log,
     upsert_workout_log,
 )
-from app.schemas.fitness import ConfidenceLevel, GoalPolicy, UserProfile, WorkoutPlan
+from app.schemas.fitness import ConfidenceLevel, GoalPolicy, UserProfile
 from app.schemas.telemetry import (
     BiometricInput,
     CoachMemoryItem,
@@ -56,7 +52,6 @@ from app.tools.metabolism import build_goal_policy
 
 router = APIRouter(prefix="/api/v1", tags=["telemetry"])
 
-_daily_graph = build_daily_autoregulation_graph()
 _weekly_graph = build_weekly_adaptation_graph()
 
 
@@ -82,38 +77,6 @@ class HeartbeatRequest(BaseModel):
     user_ids: list[str] | None = None
 
 
-def _count_consecutive_red_days(recent_bios: list[BiometricLog], today: date) -> int:
-    """统计截止昨日连续处于红灯区（readiness_score < 50）的天数。"""
-    scores_by_date: dict[date, int] = {}
-    for row in recent_bios:
-        if row.local_date < today and row.readiness_score is not None:
-            prev = scores_by_date.get(row.local_date)
-            scores_by_date[row.local_date] = (
-                min(prev, row.readiness_score) if prev is not None else row.readiness_score
-            )
-
-    streak = 0
-    cursor = today - timedelta(days=1)
-    while cursor in scores_by_date and scores_by_date[cursor] < 50:
-        streak += 1
-        cursor -= timedelta(days=1)
-    return streak
-
-
-def _serialize_biometrics(rows: list[BiometricLog]) -> list[dict[str, Any]]:
-    return [
-        {
-            "local_date": row.local_date,
-            "hrv": float(row.hrv) if row.hrv is not None else None,
-            "rhr": row.rhr,
-            "sleep_hours": float(row.sleep_hours) if row.sleep_hours is not None else None,
-            "weight_kg": float(row.weight_kg) if row.weight_kg is not None else None,
-            "readiness_score": row.readiness_score,
-        }
-        for row in rows
-    ]
-
-
 def _resolve_goal_policy(active_plan: ActivePlan, profile: UserProfile) -> GoalPolicy:
     if active_plan.goal_policy:
         try:
@@ -131,76 +94,14 @@ async def _run_daily_adapt_pipeline(
     is_sandbox: bool,
     bio: BiometricInput,
 ) -> DailyAdaptResult:
-    """公共日级体征处理管线：安全前置 → 准备度评估与日级调课 → 体征入库 → 乐观锁更新计划。"""
-    await ensure_user(session, user_id, is_sandbox=is_sandbox)
-    profile = await get_user_profile(session, user_id)
-    active_plan = await get_active_plan(session, user_id)
-
-    tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
-    local_date = resolve_local_date(tz_name, bio.local_date)
-    today_day_index = local_date.isoweekday()
-
-    recent_bios = await get_recent_biometric_logs(session, user_id, end_date=local_date, days=14)
-    recent_workouts = await get_recent_workout_logs(session, user_id, end_date=local_date, days=14)
-    already_completed = await has_completed_workout_on_date(session, user_id, local_date)
-
-    previous_readiness_score: int | None = None
-    for row in recent_bios:
-        if row.local_date == local_date and row.readiness_score is not None:
-            previous_readiness_score = row.readiness_score
-
-    prev_workout_rpe: int | None = None
-    for wlog in reversed(recent_workouts):
-        if wlog.local_date < local_date and wlog.rpe_score is not None:
-            prev_workout_rpe = wlog.rpe_score
-            break
-
-    active_workout_plan = (
-        WorkoutPlan.model_validate(active_plan.workout_plan)
-        if (active_plan is not None and active_plan.workout_plan)
-        else None
-    )
-
-    graph_out = await _daily_graph.ainvoke(
-        {
-            "local_date": local_date,
-            "today_day_index": today_day_index,
-            "today_input": bio.model_copy(update={"local_date": local_date}),
-            "user_profile": profile,
-            "active_workout_plan": active_workout_plan,
-            "history_biometrics": _serialize_biometrics(recent_bios),
-            "previous_readiness_score": previous_readiness_score,
-            "prev_workout_rpe": prev_workout_rpe,
-            "already_completed_today": already_completed,
-            "consecutive_red_days": _count_consecutive_red_days(recent_bios, local_date),
-        }
-    )
-
-    daily_res: DailyAdaptResult = graph_out["result"]
-    if daily_res.safety_blocked:
-        return daily_res
-
-    await upsert_biometric_log(
+    """公共日级体征处理管线：委托统一 run_daily_adapt_service，仅写当日覆盖不污染周模板。"""
+    return await run_daily_adapt_service(
         session,
         user_id=user_id,
-        local_date=local_date,
-        data=bio.model_copy(update={"local_date": local_date}),
-        readiness_score=daily_res.readiness.score if daily_res.readiness is not None else None,
+        is_sandbox=is_sandbox,
+        bio=bio,
+        override_source="readiness_auto",
     )
-
-    updated_workout_plan: WorkoutPlan | None = graph_out.get("updated_workout_plan")
-    if daily_res.plan_adjusted and updated_workout_plan is not None and active_plan is not None:
-        new_version = await update_active_plan_with_optimistic_lock(
-            session,
-            plan_id=active_plan.id,
-            user_id=user_id,
-            expected_version=active_plan.plan_version,
-            workout_plan=updated_workout_plan.model_dump(mode="json"),
-        )
-        daily_res = daily_res.model_copy(update={"plan_version": new_version})
-
-    await session.commit()
-    return daily_res
 
 
 @router.post("/telemetry/webhook-token/rotate", response_model=WebhookTokenResponse)
@@ -347,7 +248,7 @@ async def run_weekly_adapt(
             "current_tdee_target": current_tdee,
             "bmr": bmr,
             "history_days": history_days,
-            "biometric_logs": _serialize_biometrics(bio_rows),
+            "biometric_logs": serialize_biometrics(bio_rows),
             "diet_logs": [
                 {
                     "local_date": row.local_date,
@@ -437,15 +338,24 @@ async def trigger_proactive_heartbeat(
 
     adapter: FeishuChannelAdapter | None = getattr(request.app.state, "feishu_adapter", None)
 
-    async def _notify_via_feishu(uid: str, event_type: str, message: str) -> None:
+    async def _notify_via_feishu(
+        uid: str,
+        event_type: str,
+        message: str,
+        payload: dict[str, Any],
+    ) -> str | None:
         assert adapter is not None
         open_id = (
             uid.removeprefix("feishu_")
             if uid.startswith("feishu_")
             else settings.feishu_owner_open_id.strip()
         )
-        if open_id:
-            await adapter.send_card(open_id, build_proactive_card(event_type, message))
+        if not open_id:
+            return None
+        return await adapter.send_card(
+            open_id,
+            build_proactive_card(event_type, message, payload=payload),
+        )
 
     req = body or HeartbeatRequest()
     return await run_proactive_heartbeat(

@@ -18,7 +18,9 @@ from app.core.repository import (
     get_feishu_workbook,
     get_projection_map,
     get_user_profile,
+    list_daily_session_overrides,
     list_projection_maps,
+    resolve_effective_day_from_plan,
     resolve_local_date,
     upsert_feishu_workbook,
     upsert_projection_map,
@@ -446,16 +448,36 @@ class WorkbookProjector:
         today = resolve_local_date(tz_name, today_override)
 
         workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
-        schedule_by_weekday = {day.day_index: day for day in workout_plan.weekly_schedule}
         table_id = str(wb.table_ids["workout"])
+        overrides_by_date = await list_daily_session_overrides(
+            session,
+            user_id,
+            start_date=today,
+            end_date=today + timedelta(days=WORKOUT_WINDOW_DAYS - 1),
+        )
+        override_reason_map = {
+            "deload": "黄灯降载",
+            "active_recovery": "红灯主动恢复",
+        }
 
-        # 计算 [today, today + 13] 共 14 天内的期望训练行
+        # 计算 [today, today + 13] 共 14 天内的期望训练行（按日覆盖优先，未来同星期不串改）
         desired_rows: dict[str, dict[str, Any]] = {}
         for offset in range(WORKOUT_WINDOW_DAYS):
             cur_date = today + timedelta(days=offset)
-            day_plan = schedule_by_weekday.get(cur_date.isoweekday())
+            override = overrides_by_date.get(cur_date)
+            day_plan = resolve_effective_day_from_plan(
+                workout_plan,
+                cur_date,
+                override,
+                active_plan_id=active_plan.id,
+            )
             if day_plan is None:
                 continue
+            adjust_reason = (
+                override_reason_map.get(override.mode, "")
+                if (override is not None and override.plan_id == active_plan.id)
+                else ""
+            )
             for idx, ex in enumerate(day_plan.exercises, start=1):
                 entity_id = f"{cur_date.isoformat()}:{idx}"
                 raw_backend = {
@@ -465,7 +487,7 @@ class WorkbookProjector:
                     "组间休息（秒）": ex.rest_seconds,
                     "目标重量或RPE": "",
                     "动作说明链接": "",
-                    "调整原因": "",
+                    "调整原因": adjust_reason,
                     "计划版本": active_plan.plan_version,
                 }
                 desired_rows[entity_id] = _filter_fields_by_owner(

@@ -24,7 +24,13 @@ from app.channels.feishu import (
 )
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.models import ActivePlan, DietLog, EventIdempotencyLog, User
+from app.core.models import (
+    ActivePlan,
+    DailySessionOverride,
+    DietLog,
+    EventIdempotencyLog,
+    User,
+)
 from app.core.proactive import is_quiet_hours
 from app.core.repository import (
     ensure_user,
@@ -271,11 +277,31 @@ def test_feishu_card_2_0_rendering_and_content_extraction() -> None:
     )
     assert memory_rendered["header"]["template"] == "green"
 
+    red_reply = CoachReply(
+        intent="telemetry",
+        text="红灯主动恢复：建议置换为 20 分钟轻有氧与动态拉伸。",
+        card_type="readiness",
+        card_payload={
+            "local_date": "2026-05-04",
+            "readiness": {"score": 38, "zone": "red", "level": "A"},
+        },
+    )
+    red_rendered = render_feishu_card(build_coach_reply_card(red_reply))
+    assert red_rendered["header"]["template"] == "red"
+    red_buttons = [el for el in red_rendered["body"]["elements"] if el["tag"] == "button"]
+    assert [b["text"]["content"] for b in red_buttons] == ["改主动恢复", "接受降载"]
+    assert red_buttons[0]["type"] == "primary"
+
     proactive_rendered = render_feishu_card(
-        build_proactive_card("morning_readiness", "今日恢复度 62 分，建议降载。")
+        build_proactive_card(
+            "morning_checkin",
+            "早安！今日训练安排：上肢推举。",
+            payload={"local_date": "2026-05-04", "today_focus": "上肢推举"},
+        )
     )
     assert proactive_rendered["schema"] == "2.0"
-    assert proactive_rendered["header"]["template"] == "orange"
+    assert proactive_rendered["header"]["template"] == "blue"
+    assert any(el.get("tag") == "form" for el in proactive_rendered["body"]["elements"])
 
     assert is_allowed_feishu_sender("ou_anyone", "") is True
     assert is_allowed_feishu_sender("ou_owner_1", "ou_owner_1") is True
@@ -423,13 +449,25 @@ async def test_daily_autoregulation_full_lifecycle_and_workout_checkin(
         assert yellow_data["readiness"]["level"] == "A"
         assert yellow_data["readiness"]["zone"] == "yellow"
         assert yellow_data["plan_adjusted"] is True
-        assert yellow_data["plan_version"] == 2
+        assert yellow_data["plan_version"] == 1
 
         async with AsyncSessionLocal() as session:
             plan_row = (
                 await session.execute(select(ActivePlan).where(ActivePlan.id == plan_id))
             ).scalar_one()
-            assert plan_row.plan_version == 2
+            # M3a 修复模板污染：日级调课仅写 daily_session_overrides，不改周模板与 plan_version
+            assert plan_row.plan_version == 1
+            assert plan_row.workout_plan["weekly_schedule"][0]["exercises"][0]["sets"] == 4
+            override_row = (
+                await session.execute(
+                    select(DailySessionOverride).where(
+                        DailySessionOverride.user_id == user_id,
+                        DailySessionOverride.local_date == target_date,
+                    )
+                )
+            ).scalar_one()
+            assert override_row.mode == "deload"
+            assert override_row.adjusted_day["exercises"][0]["sets"] == 3
 
         # 4. 完成训练打卡 + 幂等重放校验
         checkin_payload = {
@@ -615,19 +653,9 @@ async def test_proactive_heartbeat_auth_quiet_hours_and_cooldown(
     user_id = f"usr_hb_{uuid4().hex[:8]}"
     cron_secret = f"cron_secret_{uuid4().hex[:8]}"
     monkeypatch.setattr(settings, "cron_secret", SecretStr(cron_secret))
-    target_date = date(2026, 5, 4)
 
     try:
-        await _seed_user_with_plan(user_id, is_sandbox=False)
-        async with AsyncSessionLocal() as session:
-            await upsert_biometric_log(
-                session,
-                user_id=user_id,
-                local_date=target_date,
-                data=BiometricInput(source="apple_watch", hrv=42.0, rhr=66, sleep_hours=5.5),
-                readiness_score=55,
-            )
-            await session.commit()
+        await _seed_user_with_plan(user_id, is_sandbox=False, day_index=1)
 
         # 1. 缺失或错误密钥 -> 401 / 1002
         unauth_1 = await api_client.post("/api/v1/cron/heartbeat", json={"user_ids": [user_id]})
@@ -656,7 +684,7 @@ async def test_proactive_heartbeat_auth_quiet_hours_and_cooldown(
         assert quiet_data["skipped_quiet_hours"] == 1
         assert quiet_data["notifications_sent"] == 0
 
-        # 3. 当地 09:00（UTC 01:00）且低准备度 -> 触发 morning_readiness 推送
+        # 3. 当地 09:00（UTC 01:00）周一训练日且当日尚无体征 -> 触发 morning_checkin 推送
         day_resp = await api_client.post(
             "/api/v1/cron/heartbeat",
             json={
@@ -669,7 +697,7 @@ async def test_proactive_heartbeat_auth_quiet_hours_and_cooldown(
         day_data = day_resp.json()
         assert day_data["notifications_sent"] >= 1
         assert any(
-            evt["event_type"] == "morning_readiness" and evt["sent"] is True
+            evt["event_type"] == "morning_checkin" and evt["sent"] is True
             for evt in day_data["events"]
         )
 

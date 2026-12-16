@@ -135,13 +135,37 @@ def _resolve_tz(tz_name: str) -> ZoneInfo:
         return ZoneInfo("Asia/Shanghai")
 
 
+_PROACTIVE_DAILY_TRIGGERS: tuple[tuple[int, int, str, str], ...] = (
+    (7, 30, "proactive_morning_checkin", "outbox_proactive_morning"),
+    (12, 0, "proactive_inactivity_check", "outbox_proactive_inactivity"),
+    (21, 0, "proactive_evening_check", "outbox_proactive_evening"),
+)
+
+
+def _next_local_time_utc(local_now: datetime, tz: ZoneInfo, hour: int, minute: int) -> datetime:
+    """计算指定本地时分（HH:MM）下一次到达时的 UTC 时间戳。"""
+    candidate = datetime(
+        local_now.year,
+        local_now.month,
+        local_now.day,
+        hour,
+        minute,
+        tzinfo=tz,
+    )
+    if local_now >= candidate:
+        tomorrow = local_now.date() + timedelta(days=1)
+        candidate = datetime(tomorrow.year, tomorrow.month, tomorrow.day, hour, minute, tzinfo=tz)
+    return candidate.astimezone(UTC)
+
+
 def compute_next_daily_trigger_utc(
     user_tz_cache: dict[str, tuple[str, bool, bool]],
     now_utc: datetime,
     *,
     include_monday_pin: bool = True,
+    include_proactive: bool = False,
 ) -> datetime | None:
-    """计算所有相关用户中最早的下一次日级触发点（当地 00:05 与周一 08:00），返回 UTC 时间。"""
+    """计算所有相关用户最早的下一次日级触发点（00:05 / 周一 08:00 / 可选 07:30·12:00·21:00）。"""
     if not user_tz_cache:
         return None
 
@@ -151,15 +175,7 @@ def compute_next_daily_trigger_utc(
         local_now = now_utc.astimezone(tz)
 
         # 触发点 A：用户本地次日（或今日尚未到达的）00:05（滚动同步 + 滚动清理）
-        today_0005 = datetime(local_now.year, local_now.month, local_now.day, 0, 5, tzinfo=tz)
-        if local_now < today_0005:
-            next_daily_local = today_0005
-        else:
-            tomorrow = local_now.date() + timedelta(days=1)
-            next_daily_local = datetime(
-                tomorrow.year, tomorrow.month, tomorrow.day, 0, 5, tzinfo=tz
-            )
-        daily_utc = next_daily_local.astimezone(UTC)
+        daily_utc = _next_local_time_utc(local_now, tz, 0, 5)
         if earliest is None or daily_utc < earliest:
             earliest = daily_utc
 
@@ -185,6 +201,13 @@ def compute_next_daily_trigger_utc(
             mon_utc = next_mon_local.astimezone(UTC)
             if earliest is None or mon_utc < earliest:
                 earliest = mon_utc
+
+        # 触发点 C：用户本地主动关怀时间点（07:30 晨间问候 / 12:00 断更检查 / 21:00 晚间卡片）
+        if include_proactive and has_active_plan:
+            for hour, minute, _job_type, _idem_prefix in _PROACTIVE_DAILY_TRIGGERS:
+                trig_utc = _next_local_time_utc(local_now, tz, hour, minute)
+                if earliest is None or trig_utc < earliest:
+                    earliest = trig_utc
 
     return earliest
 
@@ -355,6 +378,9 @@ class OutboxWorker:
             await done_session.commit()
         return True
 
+    def _has_proactive_handlers(self) -> bool:
+        return any(job_type in self._handlers for _, _, job_type, _ in _PROACTIVE_DAILY_TRIGGERS)
+
     async def refresh_user_timezone_cache(
         self,
         *,
@@ -369,6 +395,7 @@ class OutboxWorker:
             cache,
             current,
             include_monday_pin="pin_refresh" in self._handlers,
+            include_proactive=self._has_proactive_handlers(),
         )
         self._cache_initialized = True
         return dict(cache)
@@ -561,12 +588,54 @@ class OutboxWorker:
                             )
                             enqueued += 1
 
+                # 5. 进程内主动关怀触发点（当地 07:30 / 12:00 / 21:00）
+                if has_active_plan:
+                    for hour, minute, job_type, idem_prefix in _PROACTIVE_DAILY_TRIGGERS:
+                        if job_type not in self._handlers:
+                            continue
+                        trigger_dt = datetime(
+                            local_date.year,
+                            local_date.month,
+                            local_date.day,
+                            hour,
+                            minute,
+                            tzinfo=tz,
+                        )
+                        if local_now >= trigger_dt:
+                            proactive_claim = (
+                                pg_insert(EventIdempotencyLog)
+                                .values(
+                                    idempotency_key=f"{idem_prefix}:{user_id}:{local_date_str}",
+                                    event_type=idem_prefix,
+                                    response_snapshot={"local_date": local_date_str},
+                                )
+                                .on_conflict_do_nothing(
+                                    index_elements=[EventIdempotencyLog.idempotency_key]
+                                )
+                                .returning(EventIdempotencyLog.idempotency_key)
+                            )
+                            if (
+                                await session.execute(proactive_claim)
+                            ).scalar_one_or_none() is not None:
+                                await enqueue_projection(
+                                    session,
+                                    job_type=job_type,
+                                    entity_ref={
+                                        "user_id": user_id,
+                                        "local_date": local_date_str,
+                                        "now_utc": current.isoformat(),
+                                    },
+                                    dedupe_key=f"{job_type}:{user_id}",
+                                )
+                                enqueued += 1
+
             await session.commit()
 
         self._next_daily_trigger_utc = compute_next_daily_trigger_utc(
             self._user_tz_cache,
             current,
             include_monday_pin="pin_refresh" in self._handlers,
+            include_proactive=self._has_proactive_handlers(),
         )
         return enqueued
 

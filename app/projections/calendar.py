@@ -16,7 +16,9 @@ from app.core.repository import (
     get_feishu_workbook,
     get_projection_map,
     get_user_profile,
+    list_daily_session_overrides,
     list_projection_maps,
+    resolve_effective_day_from_plan,
     resolve_local_date,
     upsert_projection_map,
 )
@@ -221,6 +223,7 @@ class CalendarProjector:
                 await self._sync_plan_inner(
                     session,
                     user_id=user_id,
+                    active_plan_id=active_plan.id,
                     workout_plan=WorkoutPlan.model_validate(active_plan.workout_plan),
                     today_override=today_override,
                 )
@@ -239,6 +242,7 @@ class CalendarProjector:
         session: AsyncSession,
         *,
         user_id: str,
+        active_plan_id: str,
         workout_plan: WorkoutPlan,
         today_override: date | None,
     ) -> None:
@@ -252,13 +256,23 @@ class CalendarProjector:
         workbook_url = wb.url if (wb is not None and wb.url) else None
 
         today = resolve_local_date(tz_name, today_override)
-        schedule_by_weekday = {day.day_index: day for day in workout_plan.weekly_schedule}
+        overrides_by_date = await list_daily_session_overrides(
+            session,
+            user_id,
+            start_date=today,
+            end_date=today + timedelta(days=CALENDAR_WINDOW_DAYS - 1),
+        )
         open_id = user_id.removeprefix("feishu_")
 
         desired_events: dict[str, tuple[CalendarEventInput, str]] = {}
         for offset in range(CALENDAR_WINDOW_DAYS):
             cur_date = today + timedelta(days=offset)
-            day_plan = schedule_by_weekday.get(cur_date.isoweekday())
+            day_plan = resolve_effective_day_from_plan(
+                workout_plan,
+                cur_date,
+                overrides_by_date.get(cur_date),
+                active_plan_id=active_plan_id,
+            )
             if day_plan is None:
                 continue
             ev_input = _build_event_input(
