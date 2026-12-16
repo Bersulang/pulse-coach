@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     outbox_lock_timeout_seconds: int = 300
     outbox_max_attempts: int = 5
 
+    # M4b 自由对话每日调用次数上限（按用户当地自然日计算）
+    free_chat_daily_limit: int = 50
+
     # 指向项目根目录的 .env，与启动目录无关
     model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 

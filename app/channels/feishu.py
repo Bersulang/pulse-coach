@@ -59,6 +59,7 @@ from app.core.repository import (
     get_thread_run,
     get_user_profile,
     has_completed_workout_on_date,
+    list_coach_memories_ranked,
     merge_workout_log,
     resolve_local_date,
     save_idempotent_response,
@@ -927,6 +928,15 @@ class FeishuChannelAdapter:
                 event_type="feishu_onboarding_draft",
                 snapshot=draft_data,
             )
+            memory_rows = await list_coach_memories_ranked(session, user_id, limit=15)
+            memories_payload = [
+                {
+                    "category": m.category,
+                    "content": m.content,
+                    "confidence": m.confidence,
+                }
+                for m in memory_rows
+            ]
             await session.commit()
 
         graph = self._get_plan_graph()
@@ -934,6 +944,7 @@ class FeishuChannelAdapter:
             "user_id": user_id,
             "user_profile": profile,
             "revision_feedback": revision_feedback,
+            "coach_memories": memories_payload,
         }
         graph_config = build_plan_graph_config(thread_id, is_sandbox=self.is_sandbox)
         sink = _FeishuPlanProgressSink(
@@ -1167,6 +1178,26 @@ class FeishuChannelAdapter:
                 image_bytes = await self.download_image_resource(message_id, image_key)
 
             workbook_url: str | None = None
+
+            async def _on_stream_partial(partial_text: str) -> None:
+                if not placeholder_id:
+                    return
+                body = (
+                    f"> {voice_echo_prefix}\n\n{partial_text}"
+                    if voice_echo_prefix
+                    else partial_text
+                )
+                await self._safe_update_card(
+                    placeholder_id,
+                    CoachCard(
+                        title="Pulse-Coach 私人教练",
+                        theme="blue",
+                        markdown_body=body,
+                    ),
+                )
+
+            chat_llm_override = getattr(self, "_chat_llm", None)
+            throttle_secs = float(getattr(self, "_stream_throttle_seconds", 0.8))
             async with AsyncSessionLocal() as session:
                 reply = await handle_coach_message(
                     session,
@@ -1174,6 +1205,9 @@ class FeishuChannelAdapter:
                     text=text,
                     image_bytes=image_bytes,
                     is_sandbox=self.is_sandbox,
+                    on_stream_update=_on_stream_partial if placeholder_id else None,
+                    stream_throttle_seconds=throttle_secs,
+                    chat_llm=chat_llm_override,
                 )
                 if reply.card_type == "readiness":
                     wb = await get_feishu_workbook(session, user_id)
@@ -2585,18 +2619,21 @@ class FeishuChannelAdapter:
                     card = build_weekly_review_card(review_snapshot)
 
             sent_id = await self.send_card(open_id, card)
-            if (
-                sent_id
-                and review_snapshot is not None
-                and is_weekly_review_actionable(review_snapshot)
-            ):
+            if review_snapshot is not None:
                 async with AsyncSessionLocal() as cache_session:
                     await upsert_idempotent_response(
                         cache_session,
-                        idempotency_key=f"feishu_weekly_review:{sent_id}",
-                        event_type="feishu_weekly_review",
+                        idempotency_key=f"latest_weekly_review:{user_id}",
+                        event_type="latest_weekly_review",
                         snapshot=review_snapshot,
                     )
+                    if sent_id and is_weekly_review_actionable(review_snapshot):
+                        await upsert_idempotent_response(
+                            cache_session,
+                            idempotency_key=f"feishu_weekly_review:{sent_id}",
+                            event_type="feishu_weekly_review",
+                            snapshot=review_snapshot,
+                        )
                     await cache_session.commit()
             return card
 

@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
@@ -36,6 +36,7 @@ class PlanGenerationState(BaseModel):
 
     # 阶段 1：建档画像与跨链路安全熔断状态
     user_profile: UserProfile | None = None
+    coach_memories: list[dict[str, Any]] = Field(default_factory=list)
     missing_tier1_fields: list[str] = Field(default_factory=list)
     safety_blocked: bool = False
     safety_message: str | None = None

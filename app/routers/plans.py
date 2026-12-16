@@ -30,6 +30,7 @@ from app.core.repository import (
     get_active_plan,
     get_or_create_thread_run,
     get_thread_run,
+    list_coach_memories_ranked,
     update_thread_run_status,
 )
 from app.schemas.fitness import DietPlan, UserProfile, WorkoutPlan
@@ -246,11 +247,23 @@ async def generate_plan_stream(
     )
     assert_resource_owner(run_row.owner_user_id, principal)
     await update_thread_run_status(session, thread_id, "running")
+    memory_rows = await list_coach_memories_ranked(session, principal.user_id, limit=15)
+    memories_payload = [
+        {
+            "category": m.category,
+            "content": m.content,
+            "confidence": m.confidence,
+        }
+        for m in memory_rows
+    ]
     await session.commit()
 
     channel = _live_streams.setdefault(thread_id, _LiveStreamChannel(thread_id=thread_id))
 
-    graph_input: dict[str, Any] = {"user_id": principal.user_id}
+    graph_input: dict[str, Any] = {
+        "user_id": principal.user_id,
+        "coach_memories": memories_payload,
+    }
     if body.message.strip():
         graph_input["messages"] = [HumanMessage(content=body.message.strip())]
     if body.user_profile is not None:

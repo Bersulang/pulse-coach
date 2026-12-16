@@ -1,5 +1,7 @@
 import json
+import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -11,6 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.graphs.vision_diet import evaluate_daily_budget
 from app.common.security import ByokCredentials, validate_image_upload
 from app.core.daily_adapt import run_daily_adapt_service
+from app.core.free_chat import (
+    FREE_CHAT_DEFAULT_THROTTLE_SECONDS,
+    FREE_CHAT_ERROR_TEXT,
+    run_free_chat_turn,
+)
 from app.core.llm import get_llm
 from app.core.repository import (
     add_coach_memory,
@@ -41,9 +48,23 @@ _KV_FIELD_ALIASES: dict[str, str] = {
     "complaint_text": "complaint_text",
 }
 
+logger = logging.getLogger(__name__)
+
 _BUDGET_KEYWORDS = ("还能吃", "剩余热量", "剩余", "预算", "吃了多少", "摄入多少", "卡路里多少")
 _MEMORY_KEYWORDS = ("记住", "讨厌吃", "不爱吃", "不喜欢吃", "加班")
-_FATIGUE_KEYWORDS = ("累", "没睡好", "酸痛", "疲惫", "膝盖", "腰酸")
+_FATIGUE_KEYWORDS = (
+    "累",
+    "没睡好",
+    "酸痛",
+    "疲惫",
+    "膝盖痛",
+    "膝盖疼",
+    "膝盖酸",
+    "膝盖不适",
+    "膝盖不舒服",
+    "腰酸",
+)
+_HELP_KEYWORDS = ("帮助", "怎么用", "使用说明", "功能")
 _ROUGH_DIET_KEYWORDS = (
     "吃了",
     "喝了",
@@ -74,6 +95,13 @@ def _is_rough_diet_text(text: str) -> bool:
     return any(kw in text for kw in _ROUGH_DIET_KEYWORDS) or bool(_ROUGH_DIET_MEAL_RE.search(text))
 
 
+def _is_help_request(text: str) -> bool:
+    lowered = text.strip().lower()
+    if not lowered or lowered in {"help", "/help", "?", "？"}:
+        return True
+    return any(kw in lowered for kw in _HELP_KEYWORDS)
+
+
 _HELP_TEXT = (
     "我是 Pulse-Coach 私人教练，你可以直接在这里发给我：\n"
     "1. 发送餐食照片或营养成分表：自动识别并估算热量与三大营养素\n"
@@ -94,6 +122,7 @@ class CoachReply(BaseModel):
         "diet_rough",
         "budget_query",
         "memory_saved",
+        "free_chat",
         "help",
     ]
     text: str
@@ -253,8 +282,11 @@ async def handle_coach_message(
     image_bytes: bytes | None = None,
     is_sandbox: bool = False,
     byok: ByokCredentials | None = None,
+    on_stream_update: Callable[[str], Awaitable[None]] | None = None,
+    stream_throttle_seconds: float = FREE_CHAT_DEFAULT_THROTTLE_SECONDS,
+    chat_llm: BaseChatModel | None = None,
 ) -> CoachReply:
-    """统一单聊天窗口路由器：安全前置 → 体征指令 → 识图估算 → 预算/记忆/疲劳快路 → 帮助。"""
+    """统一单聊天窗口路由器：安全前置 → 体征指令 → 识图 → 预算/记忆/疲劳/粗记 → 自由对话 → 帮助。"""
     # Step 1 (0 Token): 永远优先执行医疗安全分诊闸门，并持久化当日熔断标记
     triage = evaluate_safety_triage(raw_text=text)
     if triage.blocked:
@@ -356,12 +388,15 @@ async def handle_coach_message(
             confidence="high",
         )
         await session.commit()
+        mem_reply = (
+            f"已为你记录长期偏好（{mem.category}）：「{mem.content}」，"
+            "后续自由对话和重新生成计划时会参考你的偏好。"
+        )
+        if "过敏" in stripped:
+            mem_reply += "\n\n提示：过敏信息请在建档表单的过敏原中填写，才会被严格排除。"
         return CoachReply(
             intent="memory_saved",
-            text=(
-                f"已为你记录长期偏好（{mem.category}）：「{mem.content}」，"
-                "后续排课与饮食建议会自动贴合你的习惯。"
-            ),
+            text=mem_reply,
         )
 
     # Step 4.3: 自然语言疲劳 / 酸痛主诉 → 触发日级恢复评估与调课
@@ -393,7 +428,34 @@ async def handle_coach_message(
             card_payload=preview.model_dump(mode="json"),
         )
 
-    # Step 4.5: 兜底帮助提示
+    # Step 4.5: 明确求助文本 → 帮助说明
+    if _is_help_request(stripped):
+        return CoachReply(intent="help", text=_HELP_TEXT)
+
+    # Step 4.6: 自由对话（仅对已有生效计划的用户启用；无计划保持兜底 help 以便飞书引导建档）
+    active_plan = await get_active_plan(session, user_id)
+    if active_plan is not None:
+        try:
+            llm = (
+                chat_llm
+                if chat_llm is not None
+                else _build_text_llm(is_sandbox=is_sandbox, byok=byok)
+            )
+        except Exception:
+            logger.exception("自由对话初始化模型失败: user_id=%s", user_id)
+            return CoachReply(intent="free_chat", text=FREE_CHAT_ERROR_TEXT)
+
+        fc_result = await run_free_chat_turn(
+            session,
+            user_id=user_id,
+            user_text=stripped,
+            llm=llm,
+            on_partial=on_stream_update,
+            throttle_seconds=stream_throttle_seconds,
+        )
+        return CoachReply(intent="free_chat", text=fc_result.text)
+
+    # Step 4.7: 兜底帮助提示（无生效计划）
     return CoachReply(intent="help", text=_HELP_TEXT)
 
 

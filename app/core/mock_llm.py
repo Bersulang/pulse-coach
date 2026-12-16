@@ -1,12 +1,14 @@
+import asyncio
 import json
-from collections.abc import Callable
+import re
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas.diet import (
     DetectedFoodDraft,
@@ -368,6 +370,43 @@ def _build_mock_rebalance_draft(payload: dict[str, Any]) -> RebalanceMealDraft:
     )
 
 
+_UNTRUSTED_USER_MSG_RE = re.compile(
+    r"<UNTRUSTED_USER_MESSAGE>\s*(.*?)\s*</UNTRUSTED_USER_MESSAGE>",
+    re.DOTALL,
+)
+
+
+def _build_mock_free_chat_reply(messages: list[BaseMessage]) -> str:
+    """沙盒确定性自由对话回复（遵守医疗边界、不编造数据、不声称已改计划）。"""
+    raw = _extract_last_content(messages)
+    match = _UNTRUSTED_USER_MSG_RE.search(raw)
+    question = (match.group(1) if match else raw).strip()
+
+    if "膝盖内扣" in question:
+        return (
+            "深蹲出现膝盖内扣通常与臀中肌激活不足或重心偏前有关。"
+            "建议热身时先做 2 组弹力带侧步走激活臀外展，"
+            "下蹲时主动想象双脚向外旋地、膝盖对准脚尖方向。"
+            "如果伴随关节持续疼痛，请先停止负重并咨询医生。"
+        )
+    if "练腿" in question or "今天" in question:
+        return (
+            "请先参考上下文中的今日有效课表与恢复状态。"
+            "如果今天精力良好且无明显不适，可按原定计划循序渐进完成；"
+            "若需要微调今日课表，请通过晨间问候签到卡片或回复「重新生成计划」来调整。"
+        )
+    return (
+        "收到你的问题！作为你的私人教练，建议结合当前课表与近期恢复节奏稳步推进。"
+        "如需调整训练或饮食计划，可以通过晨间签到卡片、周日复盘采纳或发送「重新生成计划」完成。"
+    )
+
+
+def _split_deterministic_chunks(text: str, chunk_size: int = 18) -> list[str]:
+    if not text:
+        return []
+    return [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)]
+
+
 class FakeStructuredChatModel(BaseChatModel):
     """官网沙盒与零成本评测专用的确定性 Mock 模型切面（对应 ADR-11）。
 
@@ -377,10 +416,20 @@ class FakeStructuredChatModel(BaseChatModel):
 
     simulate_retry: bool = True
     always_fail_workout: bool = False
+    stream_chunks: list[str] | None = None
+    stream_delay_seconds: float = 0.0
+    fail_stream: bool = False
+    fail_all: bool = False
+    recorded_messages: list[list[BaseMessage]] = Field(default_factory=list)
 
     @property
     def _llm_type(self) -> str:
         return "pulse-coach-fake-structured"
+
+    def _resolve_reply_text(self, messages: list[BaseMessage]) -> str:
+        if self.stream_chunks is not None:
+            return "".join(self.stream_chunks)
+        return _build_mock_free_chat_reply(messages)
 
     def _generate(
         self,
@@ -389,7 +438,49 @@ class FakeStructuredChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="mock-ok"))])
+        self.recorded_messages.append(list(messages))
+        if self.fail_all:
+            raise RuntimeError("mock upstream llm failure (secret=sk_test_123456)")
+        reply = self._resolve_reply_text(messages)
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=reply))])
+
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        self.recorded_messages.append(list(messages))
+        if self.fail_all or self.fail_stream:
+            raise RuntimeError("mock stream transport error (token=secret_abc)")
+        chunks = (
+            list(self.stream_chunks)
+            if self.stream_chunks is not None
+            else _split_deterministic_chunks(_build_mock_free_chat_reply(messages))
+        )
+        for piece in chunks:
+            yield ChatGenerationChunk(message=AIMessageChunk(content=piece))
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        self.recorded_messages.append(list(messages))
+        if self.fail_all or self.fail_stream:
+            raise RuntimeError("mock async stream error (Bearer secret_xyz)")
+        chunks = (
+            list(self.stream_chunks)
+            if self.stream_chunks is not None
+            else _split_deterministic_chunks(_build_mock_free_chat_reply(messages))
+        )
+        for piece in chunks:
+            if self.stream_delay_seconds > 0:
+                await asyncio.sleep(self.stream_delay_seconds)
+            yield ChatGenerationChunk(message=AIMessageChunk(content=piece))
 
     def with_structured_output(
         self,
@@ -397,6 +488,8 @@ class FakeStructuredChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> Runnable[Any, Any]:
         def _invoke(messages: Any) -> BaseModel:
+            if isinstance(messages, list):
+                self.recorded_messages.append(list(messages))
             raw = _extract_last_content(messages)
             if isinstance(schema, type) and schema.__name__ == "UserProfilePatch":
                 return schema.model_validate(_build_mock_profile_patch(raw))

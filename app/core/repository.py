@@ -1,12 +1,13 @@
 import logging
 import secrets
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +17,7 @@ from app.core.config import settings
 from app.core.models import (
     ActivePlan,
     BiometricLog,
+    ChatTurn,
     CoachMemory,
     DailySessionOverride,
     DietLog,
@@ -1017,6 +1019,27 @@ async def list_coach_memories(
     return list(result.scalars().all())
 
 
+async def list_coach_memories_ranked(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    categories: Sequence[str] | None = None,
+    limit: int = 10,
+) -> list[CoachMemory]:
+    """按置信度（high > medium > baseline）与更新时间倒序读取用户长期记忆。"""
+    conf_rank = case(
+        {"high": 3, "medium": 2, "baseline": 1},
+        value=CoachMemory.confidence,
+        else_=0,
+    )
+    stmt = select(CoachMemory).where(CoachMemory.user_id == user_id)
+    if categories:
+        stmt = stmt.where(CoachMemory.category.in_(list(categories)))
+    stmt = stmt.order_by(conf_rank.desc(), CoachMemory.updated_at.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def list_active_non_sandbox_users(session: AsyncSession) -> list[User]:
     """列出全部未过期的正式（非沙盒）用户，供主动式心跳批量扫描。"""
     now = datetime.now(UTC)
@@ -1393,3 +1416,143 @@ async def upsert_daily_start_time_override(
             dedupe_key=f"calendar_sync_plan:{user_id}",
         )
     return row
+
+
+# =============================================================================
+# M4b: 自由对话历史（chat_turns）、每日配额与最近周复盘读取
+# =============================================================================
+
+CHAT_TURN_MAX_CONTENT_LEN = 2000
+CHAT_TURNS_RETENTION_LIMIT = 50
+
+
+async def append_chat_turn(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    role: Literal["user", "assistant"],
+    content: str,
+    created_at: datetime | None = None,
+) -> ChatTurn:
+    """追加单条自由对话记录（内容截断至 2000 字），并清理超出最近 50 条的旧记录。"""
+    trimmed = content.strip()[:CHAT_TURN_MAX_CONTENT_LEN]
+    row = ChatTurn(
+        id=f"ct_{uuid4().hex[:12]}",
+        user_id=user_id,
+        role=role,
+        content=trimmed,
+        created_at=created_at or datetime.now(UTC),
+    )
+    session.add(row)
+    await session.flush()
+
+    keep_ids_subq = (
+        select(ChatTurn.id)
+        .where(ChatTurn.user_id == user_id)
+        .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
+        .limit(CHAT_TURNS_RETENTION_LIMIT)
+    )
+    await session.execute(
+        delete(ChatTurn).where(
+            ChatTurn.user_id == user_id,
+            ChatTurn.id.not_in(keep_ids_subq),
+        )
+    )
+    return row
+
+
+async def list_recent_chat_turns(
+    session: AsyncSession,
+    user_id: str,
+    *,
+    limit: int = 12,
+) -> list[ChatTurn]:
+    """查询用户最近 N 条自由对话记录，并按时间升序返回供上下文拼接。"""
+    stmt = (
+        select(ChatTurn)
+        .where(ChatTurn.user_id == user_id)
+        .order_by(ChatTurn.created_at.desc(), ChatTurn.id.desc())
+        .limit(limit)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    rows.reverse()
+    return rows
+
+
+async def get_daily_free_chat_count(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> int:
+    """读取用户指定当地自然日已使用的自由对话模型调用次数。"""
+    snap = await get_idempotent_response(
+        session,
+        f"free_chat_quota:{user_id}:{local_date.isoformat()}",
+    )
+    if not isinstance(snap, dict):
+        return 0
+    try:
+        return int(snap.get("count", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def increment_daily_free_chat_count(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> int:
+    """原子递增用户指定当地自然日的自由对话调用次数并返回最新计数。"""
+    key = f"free_chat_quota:{user_id}:{local_date.isoformat()}"
+    stmt = (
+        select(EventIdempotencyLog)
+        .where(EventIdempotencyLog.idempotency_key == key)
+        .with_for_update()
+    )
+    row = (await session.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        new_count = 1
+        await upsert_idempotent_response(
+            session,
+            idempotency_key=key,
+            event_type="free_chat_quota",
+            snapshot={"count": new_count, "local_date": local_date.isoformat()},
+        )
+        return new_count
+
+    prev = 0
+    if isinstance(row.response_snapshot, dict):
+        try:
+            prev = int(row.response_snapshot.get("count", 0))
+        except (TypeError, ValueError):
+            prev = 0
+    new_count = prev + 1
+    row.response_snapshot = {"count": new_count, "local_date": local_date.isoformat()}
+    row.processed_at = datetime.now(UTC)
+    await session.flush()
+    return new_count
+
+
+async def get_latest_weekly_review_summary(
+    session: AsyncSession,
+    user_id: str,
+) -> dict[str, Any] | None:
+    """读取用户最近一次周复盘快照（兼容主动推送冷却记录与菜单触发缓存）。"""
+    stmt = (
+        select(EventIdempotencyLog)
+        .where(
+            or_(
+                EventIdempotencyLog.idempotency_key == f"latest_weekly_review:{user_id}",
+                EventIdempotencyLog.idempotency_key.like(f"proactive:{user_id}:%:weekly_review"),
+            )
+        )
+        .order_by(EventIdempotencyLog.processed_at.desc())
+        .limit(1)
+    )
+    row = (await session.execute(stmt)).scalar_one_or_none()
+    if row is None or not isinstance(row.response_snapshot, dict):
+        return None
+    snap = row.response_snapshot
+    if isinstance(snap.get("payload"), dict):
+        return dict(snap["payload"])
+    return dict(snap)
