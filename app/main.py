@@ -18,6 +18,8 @@ from app.core.proactive import register_proactive_handlers
 from app.projections.bitable_client import FeishuBitableClient
 from app.projections.calendar import CalendarProjector, register_calendar_handlers
 from app.projections.calendar_client import FeishuCalendarClient
+from app.projections.docs import DocsProjector, register_docs_handlers
+from app.projections.docs_client import FeishuDocsClient
 from app.projections.outbox import OutboxWorker
 from app.projections.pin import PinProjector, register_pin_handlers
 from app.projections.pin_client import FeishuPinClient
@@ -50,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             outbox_worker = OutboxWorker()
             wb_projector: WorkbookProjector | None = None
             cal_projector: CalendarProjector | None = None
+            docs_projector: DocsProjector | None = None
             if settings.feishu_workbook_enabled:
                 bitable_client = FeishuBitableClient(
                     app_id=settings.feishu_app_id,
@@ -68,6 +71,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 register_calendar_handlers(outbox_worker, cal_projector)
                 adapter.set_calendar_projector(cal_projector)
                 app.state.calendar_projector = cal_projector
+            if settings.feishu_docs_enabled:
+                docs_client = FeishuDocsClient(
+                    app_id=settings.feishu_app_id,
+                    app_secret=feishu_secret,
+                )
+                docs_projector = DocsProjector(docs_client, notifier=adapter.send_card)
+                register_docs_handlers(outbox_worker, docs_projector)
+                app.state.docs_projector = docs_projector
 
             async def _send_proactive_via_feishu(
                 uid: str,
@@ -96,6 +107,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 freebusy_suggester=(
                     cal_projector.suggest_reschedule_for_day if cal_projector is not None else None
                 ),
+                docs_projector=docs_projector,
             )
             if settings.feishu_pin_enabled:
                 pin_client = FeishuPinClient(adapter)

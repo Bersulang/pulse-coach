@@ -147,6 +147,12 @@ _PROACTIVE_WEEKLY_REVIEW_WEEKDAY = 6  # Sunday
 _PROACTIVE_WEEKLY_REVIEW_HOUR = 20
 _PROACTIVE_WEEKLY_REVIEW_MINUTE = 0
 
+_PROACTIVE_MONTHLY_REPORT_JOB = "proactive_monthly_report"
+_PROACTIVE_MONTHLY_REPORT_IDEM_PREFIX = "outbox_proactive_monthly"
+_PROACTIVE_MONTHLY_REPORT_DAY = 1
+_PROACTIVE_MONTHLY_REPORT_HOUR = 9
+_PROACTIVE_MONTHLY_REPORT_MINUTE = 0
+
 
 def _next_local_time_utc(local_now: datetime, tz: ZoneInfo, hour: int, minute: int) -> datetime:
     """计算指定本地时分（HH:MM）下一次到达时的 UTC 时间戳。"""
@@ -188,6 +194,26 @@ def _next_local_weekday_time_utc(
         days_ahead = (weekday - local_now.weekday()) % 7
         next_date = local_now.date() + timedelta(days=days_ahead)
     candidate = datetime(next_date.year, next_date.month, next_date.day, hour, minute, tzinfo=tz)
+    return candidate.astimezone(UTC)
+
+
+def _next_local_month_day_time_utc(
+    local_now: datetime,
+    tz: ZoneInfo,
+    day: int,
+    hour: int,
+    minute: int,
+) -> datetime:
+    """计算指定本地每月第 day 日 HH:MM 下一次到达时的 UTC 时间戳。"""
+    if local_now.day == day:
+        today_target = datetime(local_now.year, local_now.month, day, hour, minute, tzinfo=tz)
+        if local_now < today_target:
+            return today_target.astimezone(UTC)
+    if local_now.month == 12:
+        ny, nm = local_now.year + 1, 1
+    else:
+        ny, nm = local_now.year, local_now.month + 1
+    candidate = datetime(ny, nm, day, hour, minute, tzinfo=tz)
     return candidate.astimezone(UTC)
 
 
@@ -233,6 +259,15 @@ def compute_next_daily_trigger_utc(
             )
             if earliest is None or sun_utc < earliest:
                 earliest = sun_utc
+            month_utc = _next_local_month_day_time_utc(
+                local_now,
+                tz,
+                _PROACTIVE_MONTHLY_REPORT_DAY,
+                _PROACTIVE_MONTHLY_REPORT_HOUR,
+                _PROACTIVE_MONTHLY_REPORT_MINUTE,
+            )
+            if earliest is None or month_utc < earliest:
+                earliest = month_utc
 
     return earliest
 
@@ -404,8 +439,10 @@ class OutboxWorker:
         return True
 
     def _has_proactive_handlers(self) -> bool:
-        return _PROACTIVE_WEEKLY_REVIEW_JOB in self._handlers or any(
-            job_type in self._handlers for _, _, job_type, _ in _PROACTIVE_DAILY_TRIGGERS
+        return (
+            _PROACTIVE_WEEKLY_REVIEW_JOB in self._handlers
+            or _PROACTIVE_MONTHLY_REPORT_JOB in self._handlers
+            or any(job_type in self._handlers for _, _, job_type, _ in _PROACTIVE_DAILY_TRIGGERS)
         )
 
     async def refresh_user_timezone_cache(
@@ -728,6 +765,72 @@ class OutboxWorker:
                                     dedupe_key=f"{_PROACTIVE_WEEKLY_REVIEW_JOB}:{user_id}",
                                 )
                                 enqueued += 1
+
+                    # 7. 进程内月报触发点（当地每月 1 日 09:00，安全熔断日顺延至次日 09:00）
+                    if _PROACTIVE_MONTHLY_REPORT_JOB in self._handlers:
+                        prev_y = local_date.year - 1 if local_date.month == 1 else local_date.year
+                        prev_m = 12 if local_date.month == 1 else local_date.month - 1
+                        prev_ym = f"{prev_y:04d}-{prev_m:02d}"
+                        should_try_monthly = local_date.day == _PROACTIVE_MONTHLY_REPORT_DAY
+                        if not should_try_monthly:
+                            defer_row = await session.get(
+                                EventIdempotencyLog,
+                                f"monthly_report_defer:{user_id}:{prev_ym}",
+                            )
+                            if defer_row is not None and isinstance(
+                                defer_row.response_snapshot, dict
+                            ):
+                                defer_until = str(
+                                    defer_row.response_snapshot.get("defer_until") or ""
+                                )
+                                if defer_until and local_date_str >= defer_until:
+                                    should_try_monthly = True
+                        if should_try_monthly:
+                            sent_row = await session.get(
+                                EventIdempotencyLog,
+                                f"monthly_report_sent:{user_id}:{prev_ym}",
+                            )
+                            day_0900 = datetime(
+                                local_date.year,
+                                local_date.month,
+                                local_date.day,
+                                _PROACTIVE_MONTHLY_REPORT_HOUR,
+                                _PROACTIVE_MONTHLY_REPORT_MINUTE,
+                                tzinfo=tz,
+                            )
+                            if sent_row is None and local_now >= day_0900:
+                                monthly_claim = (
+                                    pg_insert(EventIdempotencyLog)
+                                    .values(
+                                        idempotency_key=(
+                                            f"{_PROACTIVE_MONTHLY_REPORT_IDEM_PREFIX}:"
+                                            f"{user_id}:{local_date_str}"
+                                        ),
+                                        event_type=_PROACTIVE_MONTHLY_REPORT_IDEM_PREFIX,
+                                        response_snapshot={
+                                            "local_date": local_date_str,
+                                            "year_month": prev_ym,
+                                        },
+                                    )
+                                    .on_conflict_do_nothing(
+                                        index_elements=[EventIdempotencyLog.idempotency_key]
+                                    )
+                                    .returning(EventIdempotencyLog.idempotency_key)
+                                )
+                                if (
+                                    await session.execute(monthly_claim)
+                                ).scalar_one_or_none() is not None:
+                                    await enqueue_projection(
+                                        session,
+                                        job_type=_PROACTIVE_MONTHLY_REPORT_JOB,
+                                        entity_ref={
+                                            "user_id": user_id,
+                                            "local_date": local_date_str,
+                                            "now_utc": current.isoformat(),
+                                        },
+                                        dedupe_key=f"{_PROACTIVE_MONTHLY_REPORT_JOB}:{user_id}",
+                                    )
+                                    enqueued += 1
 
             await session.commit()
 

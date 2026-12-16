@@ -260,9 +260,11 @@ async def trigger_proactive_heartbeat(
         )
 
     req = body or HeartbeatRequest()
+    docs_projector = getattr(request.app.state, "docs_projector", None)
     return await run_proactive_heartbeat(
         session,
         now_utc=req.now_utc,
         user_ids=req.user_ids,
         notify_fn=_notify_via_feishu if adapter is not None else None,
+        docs_projector=docs_projector,
     )

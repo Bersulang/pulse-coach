@@ -16,7 +16,7 @@ from app.core.repository import (
 
 logger = logging.getLogger(__name__)
 
-CapabilityName = Literal["calendar", "pin", "freebusy"]
+CapabilityName = Literal["calendar", "pin", "freebusy", "docs"]
 CardNotifier = Callable[[str, CoachCard], Awaitable[str | None]]
 
 ENTITY_TYPE_CAPABILITY = "capability"
@@ -41,6 +41,9 @@ _CAPABILITY_ERROR_CODES: frozenset[int] = frozenset(
         191002,
         193002,
         194002,
+        1770032,
+        1063001,
+        1063003,
     }
 )
 

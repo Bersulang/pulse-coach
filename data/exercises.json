@@ -8,7 +8,17 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/push_up/0.jpg", "/exercises/push_up/1.jpg"]
+    "demo_images": ["/exercises/push_up/0.jpg", "/exercises/push_up/1.jpg"],
+    "cues": [
+      "双手略宽于肩，手指自然张开稳定支撑",
+      "核心与臀部收紧，头、背、臀保持一条直线",
+      "下放时手肘与躯干呈约 45 度角，控制速度贴近地面再推起"
+    ],
+    "common_mistakes": [
+      "塌腰或过度撅臀导致核心泄力",
+      "手肘过度外展呈 90 度增加肩前压力",
+      "头部过度低垂或上抬"
+    ]
   },
   {
     "exercise_id": "incline_push_up",
@@ -19,7 +29,17 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders"],
     "is_compound": true,
-    "demo_images": ["/exercises/incline_push_up/0.jpg", "/exercises/incline_push_up/1.jpg"]
+    "demo_images": ["/exercises/incline_push_up/0.jpg", "/exercises/incline_push_up/1.jpg"],
+    "cues": [
+      "双手稳固支撑在稳固高台边缘，与肩同宽略宽",
+      "收紧核心与臀部，身体从头到脚保持直线",
+      "胸部下放朝向支撑面中线，呼气均匀推起"
+    ],
+    "common_mistakes": [
+      "支撑物滑动或高度不稳",
+      "耸肩借力导致颈部紧张",
+      "下放幅度过浅未充分发力"
+    ]
   },
   {
     "exercise_id": "dumbbell_bench_press",
@@ -30,7 +50,17 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders"],
     "is_compound": true,
-    "demo_images": ["/exercises/dumbbell_bench_press/0.jpg", "/exercises/dumbbell_bench_press/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_bench_press/0.jpg", "/exercises/dumbbell_bench_press/1.jpg"],
+    "cues": [
+      "双脚稳踩地面，肩胛骨微收下沉贴紧卧推凳",
+      "小臂尽量保持垂直地面，下放至大臂略低于躯干平面",
+      "呼气沿轻微弧线向上推起，顶部不刻意碰撞哑铃"
+    ],
+    "common_mistakes": [
+      "手腕过度后折承受剪切压力",
+      "手肘过度外扩与肩平齐",
+      "下放过快依靠惯性反弹"
+    ]
   },
   {
     "exercise_id": "dumbbell_floor_press",
@@ -41,7 +71,16 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps"],
     "is_compound": true,
-    "demo_images": ["/exercises/dumbbell_floor_press/0.jpg", "/exercises/dumbbell_floor_press/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_floor_press/0.jpg", "/exercises/dumbbell_floor_press/1.jpg"],
+    "cues": [
+      "仰卧屈膝双脚踩实地面，肩胛下沉稳定贴地",
+      "大臂与躯干呈约 45 度角缓慢下放至上臂轻触地面",
+      "底部稍作停顿后发力推起至肘部微屈"
+    ],
+    "common_mistakes": [
+      "上臂重重砸地借反弹推起",
+      "手腕后翻未保持中立位"
+    ]
   },
   {
     "exercise_id": "barbell_bench_press",
@@ -52,7 +91,17 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders"],
     "is_compound": true,
-    "demo_images": ["/exercises/barbell_bench_press/0.jpg", "/exercises/barbell_bench_press/1.jpg"]
+    "demo_images": ["/exercises/barbell_bench_press/0.jpg", "/exercises/barbell_bench_press/1.jpg"],
+    "cues": [
+      "双脚踩实地面，臀部与上背紧贴凳面，肩胛骨收紧下沉",
+      "双手对称握杠，手腕保持中立，小臂垂直地面",
+      "有控制地下放杠铃轻触下胸线，呼气沿斜线推回肩上方"
+    ],
+    "common_mistakes": [
+      "臀部离凳借力推起",
+      "杠铃砸胸反弹发力",
+      "单侧推起偏斜导致重心失衡"
+    ]
   },
   {
     "exercise_id": "bodyweight_squat",
@@ -63,7 +112,17 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["hamstrings", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/bodyweight_squat/0.jpg", "/exercises/bodyweight_squat/1.jpg"]
+    "demo_images": ["/exercises/bodyweight_squat/0.jpg", "/exercises/bodyweight_squat/1.jpg"],
+    "cues": [
+      "双脚与肩同宽或略宽，脚尖自然微外展",
+      "屈髋带动屈膝下蹲，膝盖始终对准脚尖方向",
+      "保持脊柱中立、重心落在足中，脚跟不离地起身"
+    ],
+    "common_mistakes": [
+      "下蹲或起身时膝盖向内扣",
+      "脚跟离地导致重心过度前移",
+      "下背部明显弓腰代偿"
+    ]
   },
   {
     "exercise_id": "goblet_squat",
@@ -74,7 +133,16 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["core"],
     "is_compound": true,
-    "demo_images": ["/exercises/goblet_squat/0.jpg", "/exercises/goblet_squat/1.jpg"]
+    "demo_images": ["/exercises/goblet_squat/0.jpg", "/exercises/goblet_squat/1.jpg"],
+    "cues": [
+      "双手托住哑铃一端贴近胸前，手肘自然向下收拢",
+      "核心收紧保持躯干挺直，屈髋屈膝平稳下蹲",
+      "膝盖沿脚尖方向展开，全脚掌发力蹬地站起"
+    ],
+    "common_mistakes": [
+      "哑铃离胸过远导致上背前倾圆肩",
+      "下蹲底部膝盖内扣或脚跟抬起"
+    ]
   },
   {
     "exercise_id": "barbell_back_squat",
@@ -85,7 +153,17 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["hamstrings", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/barbell_back_squat/0.jpg", "/exercises/barbell_back_squat/1.jpg"]
+    "demo_images": ["/exercises/barbell_back_squat/0.jpg", "/exercises/barbell_back_squat/1.jpg"],
+    "cues": [
+      "杠铃稳放于斜方肌上沿而非颈椎骨，双手紧握收紧上背",
+      "深吸气建立腹内压，控制速度下蹲至大腿约平行地面",
+      "保持杠铃轨迹垂直于足中，髋膝同步伸展站起"
+    ],
+    "common_mistakes": [
+      "起身时屁股先抬起变成早安式前倾",
+      "膝盖内扣或重心前扑",
+      "核心松懈导致下背弯折"
+    ]
   },
   {
     "exercise_id": "jump_squat",
@@ -96,7 +174,16 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["calves"],
     "is_compound": true,
-    "demo_images": ["/exercises/jump_squat/0.jpg", "/exercises/jump_squat/1.jpg"]
+    "demo_images": ["/exercises/jump_squat/0.jpg", "/exercises/jump_squat/1.jpg"],
+    "cues": [
+      "下蹲蓄力时保持脊柱中立、双臂自然向后摆动",
+      "垂直发力向上起跳，落地时前脚掌先过渡到全脚掌",
+      "落地顺势屈髋屈膝轻柔缓冲，膝盖始终对准脚尖"
+    ],
+    "common_mistakes": [
+      "直腿僵硬落地发出巨响",
+      "落地瞬间膝盖内扣失稳"
+    ]
   },
   {
     "exercise_id": "glute_bridge",
@@ -107,7 +194,16 @@
     "primary_muscles": ["glutes"],
     "secondary_muscles": ["hamstrings", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/glute_bridge/0.jpg", "/exercises/glute_bridge/1.jpg"]
+    "demo_images": ["/exercises/glute_bridge/0.jpg", "/exercises/glute_bridge/1.jpg"],
+    "cues": [
+      "仰卧屈膝双脚与髋同宽，脚跟靠近臀部适中距离",
+      "收紧核心与臀部，发力将髋部顶至肩、髋、膝成一直线",
+      "顶部夹紧臀部停顿 1 秒，再缓慢控制下放"
+    ],
+    "common_mistakes": [
+      "过度顶高导致下腰反弓代偿",
+      "双膝向内夹拢或向外过度撇开"
+    ]
   },
   {
     "exercise_id": "dumbbell_rdl",
@@ -118,7 +214,17 @@
     "primary_muscles": ["hamstrings", "glutes"],
     "secondary_muscles": ["back"],
     "is_compound": true,
-    "demo_images": ["/exercises/dumbbell_rdl/0.jpg", "/exercises/dumbbell_rdl/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_rdl/0.jpg", "/exercises/dumbbell_rdl/1.jpg"],
+    "cues": [
+      "双膝微屈锁定角度，哑铃紧贴大腿前侧顺腿下移",
+      "以髋关节为轴向后推臀，全程保持背部平直中立",
+      "感到大腿后侧明显拉伸后，臀部发力前推站直"
+    ],
+    "common_mistakes": [
+      "下放时弯腰弓背用下腰拉起",
+      "哑铃远离身体重心导致腰背负担过重",
+      "过度屈膝做成深蹲"
+    ]
   },
   {
     "exercise_id": "barbell_deadlift",
@@ -129,7 +235,17 @@
     "primary_muscles": ["hamstrings", "glutes", "back"],
     "secondary_muscles": ["quads", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/barbell_deadlift/0.jpg", "/exercises/barbell_deadlift/1.jpg"]
+    "demo_images": ["/exercises/barbell_deadlift/0.jpg", "/exercises/barbell_deadlift/1.jpg"],
+    "cues": [
+      "双脚与髋同宽，杠铃贴近胫骨正上方足中位置",
+      "拉紧杠铃空隙、挺胸收背建立核心张力后再启动",
+      "双腿蹬地配合伸髋贴身拉起，顶部站直不刻意后仰"
+    ],
+    "common_mistakes": [
+      "启动瞬间猛拽杠铃导致弓背",
+      "杠铃远离小腿和大腿前移",
+      "顶部过度后仰挤压腰椎"
+    ]
   },
   {
     "exercise_id": "dumbbell_one_arm_row",
@@ -140,7 +256,16 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps"],
     "is_compound": true,
-    "demo_images": ["/exercises/dumbbell_one_arm_row/0.jpg", "/exercises/dumbbell_one_arm_row/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_one_arm_row/0.jpg", "/exercises/dumbbell_one_arm_row/1.jpg"],
+    "cues": [
+      "支撑手稳固撑住支撑面，背部保持平直不塌腰",
+      "肩胛骨先向后收紧，手肘贴近躯干向髋部方向拉起",
+      "顶部稍作停顿感受背部收缩，再缓慢控制下放"
+    ],
+    "common_mistakes": [
+      "大幅扭转躯干借惯性甩起哑铃",
+      "耸肩仅用手臂垂直上提"
+    ]
   },
   {
     "exercise_id": "band_seated_row",
@@ -151,7 +276,16 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps", "shoulders"],
     "is_compound": true,
-    "demo_images": ["/exercises/band_seated_row/0.jpg", "/exercises/band_seated_row/1.jpg"]
+    "demo_images": ["/exercises/band_seated_row/0.jpg", "/exercises/band_seated_row/1.jpg"],
+    "cues": [
+      "坐姿挺胸收腹，弹力带稳固绕过双脚足中",
+      "双肩下沉，手肘贴近身体两侧向后拉至下肋附近",
+      "后拉终点夹紧肩胛骨停顿 1 秒，再缓慢放回"
+    ],
+    "common_mistakes": [
+      "含胸驼背或身体大幅前后晃动",
+      "耸肩过度动用上斜方肌"
+    ]
   },
   {
     "exercise_id": "pull_up",
@@ -162,7 +296,16 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/pull_up/0.jpg", "/exercises/pull_up/1.jpg"]
+    "demo_images": ["/exercises/pull_up/0.jpg", "/exercises/pull_up/1.jpg"],
+    "cues": [
+      "正握单杠略宽于肩，启动前先主动下沉肩胛骨",
+      "核心收紧避免身体摆动，手肘向下向内发力拉起至下巴过杠",
+      "有控制地缓慢下放至手臂接近伸直"
+    ],
+    "common_mistakes": [
+      "双腿大幅蹬摆借惯性上拉",
+      "耸肩缩颈或半程反复不下放"
+    ]
   },
   {
     "exercise_id": "lat_pulldown",
@@ -173,7 +316,16 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps"],
     "is_compound": true,
-    "demo_images": ["/exercises/lat_pulldown/0.jpg", "/exercises/lat_pulldown/1.jpg"]
+    "demo_images": ["/exercises/lat_pulldown/0.jpg", "/exercises/lat_pulldown/1.jpg"],
+    "cues": [
+      "大腿压紧固定垫，躯干保持微微后倾且稳定不动",
+      "先下沉肩胛骨，再带动手肘垂直向下拉至横杆靠近锁骨",
+      "控制还原速度，顶部充分伸展但不完全泄力耸肩"
+    ],
+    "common_mistakes": [
+      "身体大幅后仰借体重下拉",
+      "手肘向后甩动而非垂直下压"
+    ]
   },
   {
     "exercise_id": "prone_y_t_w",
@@ -184,7 +336,16 @@
     "primary_muscles": ["back", "shoulders"],
     "secondary_muscles": ["core"],
     "is_compound": false,
-    "demo_images": ["/exercises/prone_y_t_w/0.jpg", "/exercises/prone_y_t_w/1.jpg"]
+    "demo_images": ["/exercises/prone_y_t_w/0.jpg", "/exercises/prone_y_t_w/1.jpg"],
+    "cues": [
+      "俯卧于垫面，额头微离地，颈部保持自然延长不抬头",
+      "大拇指朝上，依次抬起双臂摆出 Y、T、W 三个角度",
+      "动作轻慢可控，专注肩胛骨中下部的收缩感"
+    ],
+    "common_mistakes": [
+      "猛烈抬高上身导致下腰反弓代偿",
+      "抬头盯前方引发颈部紧绷"
+    ]
   },
   {
     "exercise_id": "dumbbell_overhead_press",
@@ -195,7 +356,16 @@
     "primary_muscles": ["shoulders"],
     "secondary_muscles": ["triceps", "core"],
     "is_compound": true,
-    "demo_images": ["/exercises/dumbbell_overhead_press/0.jpg", "/exercises/dumbbell_overhead_press/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_overhead_press/0.jpg", "/exercises/dumbbell_overhead_press/1.jpg"],
+    "cues": [
+      "核心与臀部收紧，肋骨下沉避免腰椎过度反弓",
+      "手肘略微向前收于肩胛平面内，小臂垂直地面",
+      "呼气沿垂直轨迹向上推起至头顶上方，缓慢下放至耳侧"
+    ],
+    "common_mistakes": [
+      "推起时大幅挺腹塌腰代偿",
+      "手肘过度向后外扩导致肩部卡压"
+    ]
   },
   {
     "exercise_id": "dumbbell_lateral_raise",
@@ -206,7 +376,16 @@
     "primary_muscles": ["shoulders"],
     "secondary_muscles": [],
     "is_compound": false,
-    "demo_images": ["/exercises/dumbbell_lateral_raise/0.jpg", "/exercises/dumbbell_lateral_raise/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_lateral_raise/0.jpg", "/exercises/dumbbell_lateral_raise/1.jpg"],
+    "cues": [
+      "站姿微倾，双肩下沉，手肘保持微屈角度固定",
+      "沿身体略微前斜约 30 度平面向两侧平举至与肩同高",
+      "控制离心下放速度，避免自由落体"
+    ],
+    "common_mistakes": [
+      "借身体晃动甩起过重哑铃",
+      "举得过高且明显耸肩借力"
+    ]
   },
   {
     "exercise_id": "dumbbell_bicep_curl",
@@ -217,7 +396,16 @@
     "primary_muscles": ["biceps"],
     "secondary_muscles": [],
     "is_compound": false,
-    "demo_images": ["/exercises/dumbbell_bicep_curl/0.jpg", "/exercises/dumbbell_bicep_curl/1.jpg"]
+    "demo_images": ["/exercises/dumbbell_bicep_curl/0.jpg", "/exercises/dumbbell_bicep_curl/1.jpg"],
+    "cues": [
+      "大臂贴近躯干两侧固定，手腕保持中立不勾腕",
+      "呼气收缩肱二头肌将哑铃平稳弯举至肩前",
+      "顶峰停顿片刻后缓慢控制下放至接近伸直"
+    ],
+    "common_mistakes": [
+      "前后晃动腰背借惯性甩起重量",
+      "手肘大幅前移借肩前束代偿"
+    ]
   },
   {
     "exercise_id": "cable_tricep_pushdown",
@@ -228,7 +416,16 @@
     "primary_muscles": ["triceps"],
     "secondary_muscles": [],
     "is_compound": false,
-    "demo_images": ["/exercises/cable_tricep_pushdown/0.jpg", "/exercises/cable_tricep_pushdown/1.jpg"]
+    "demo_images": ["/exercises/cable_tricep_pushdown/0.jpg", "/exercises/cable_tricep_pushdown/1.jpg"],
+    "cues": [
+      "站稳微俯身，大臂夹紧躯干两侧且手肘位置保持固定",
+      "仅通过伸直肘关节将绳索向下压至手臂伸直并轻微分开末端",
+      "缓慢控制回放至小臂略高于水平位"
+    ],
+    "common_mistakes": [
+      "耸肩并用身体重量向下压绳索",
+      "手肘随动作上下大幅漂移"
+    ]
   },
   {
     "exercise_id": "dead_bug",
@@ -239,7 +436,16 @@
     "primary_muscles": ["core"],
     "secondary_muscles": [],
     "is_compound": false,
-    "demo_images": ["/exercises/dead_bug/0.jpg", "/exercises/dead_bug/1.jpg"]
+    "demo_images": ["/exercises/dead_bug/0.jpg", "/exercises/dead_bug/1.jpg"],
+    "cues": [
+      "仰卧屈髋屈膝呈 90 度，下背轻压垫面不留明显空隙",
+      "呼气时缓慢伸展对侧手臂与腿，全程保持骨盆与躯干稳定",
+      "动作宁慢勿快，吸气平稳收回并换边交替"
+    ],
+    "common_mistakes": [
+      "腿伸展时下腰明显拱起离地",
+      "憋气或动作过快失去核心控制"
+    ]
   },
   {
     "exercise_id": "bird_dog",
@@ -250,7 +456,16 @@
     "primary_muscles": ["core", "glutes"],
     "secondary_muscles": ["back"],
     "is_compound": false,
-    "demo_images": ["/exercises/bird_dog/0.jpg", "/exercises/bird_dog/1.jpg"]
+    "demo_images": ["/exercises/bird_dog/0.jpg", "/exercises/bird_dog/1.jpg"],
+    "cues": [
+      "四足跪姿，双手在肩正下方、双膝在髋正下方",
+      "收紧核心，缓慢向前后水平伸展对侧手与腿",
+      "伸展至与躯干平齐即可，保持髋部水平不翻转"
+    ],
+    "common_mistakes": [
+      "后踢腿过高导致塌腰翻髋",
+      "头部过度上抬或支撑肩塌陷"
+    ]
   },
   {
     "exercise_id": "plank",
@@ -261,7 +476,17 @@
     "primary_muscles": ["core"],
     "secondary_muscles": ["shoulders"],
     "is_compound": false,
-    "demo_images": ["/exercises/plank/0.jpg", "/exercises/plank/1.jpg"]
+    "demo_images": ["/exercises/plank/0.jpg", "/exercises/plank/1.jpg"],
+    "cues": [
+      "前臂撑地、手肘位于肩正下方，双手不紧扣借力",
+      "核心与臀部同步收紧，身体从耳、肩、髋到踝呈一直线",
+      "保持自然均匀呼吸，不要长时间憋气"
+    ],
+    "common_mistakes": [
+      "塌腰挂在腰椎上支撑",
+      "臀部撅得过高降低核心负荷",
+      "耸肩缩颈导致肩颈酸胀"
+    ]
   },
   {
     "exercise_id": "wall_sit",
@@ -272,7 +497,16 @@
     "primary_muscles": ["quads"],
     "secondary_muscles": ["glutes"],
     "is_compound": false,
-    "demo_images": ["/exercises/wall_sit/0.jpg", "/exercises/wall_sit/1.jpg"]
+    "demo_images": ["/exercises/wall_sit/0.jpg", "/exercises/wall_sit/1.jpg"],
+    "cues": [
+      "上背与后脑稳贴墙面，双脚与肩同宽向前迈出适中距离",
+      "下蹲至小腿接近垂直地面、膝盖对准脚尖方向",
+      "双手自然垂放或抱胸，均匀呼吸保持静力支撑"
+    ],
+    "common_mistakes": [
+      "双手撑在大腿上分担重量",
+      "双脚站得太靠墙导致膝盖过度前移"
+    ]
   },
   {
     "exercise_id": "standing_calf_raise",
@@ -283,7 +517,16 @@
     "primary_muscles": ["calves"],
     "secondary_muscles": [],
     "is_compound": false,
-    "demo_images": ["/exercises/standing_calf_raise/0.jpg", "/exercises/standing_calf_raise/1.jpg"]
+    "demo_images": ["/exercises/standing_calf_raise/0.jpg", "/exercises/standing_calf_raise/1.jpg"],
+    "cues": [
+      "双脚与髋同宽站稳，可轻扶墙面保持平衡",
+      "前脚掌均匀发力垂直踮起脚跟至最高点并停顿 1 秒",
+      "缓慢控制下放脚跟，全程避免快速弹跳"
+    ],
+    "common_mistakes": [
+      "动作过快依靠跟腱弹性上下弹跳",
+      "踮起时脚踝向外撇失衡"
+    ]
   },
   {
     "exercise_id": "brisk_incline_walk",
@@ -294,7 +537,16 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["calves"],
     "is_compound": true,
-    "demo_images": ["/exercises/brisk_incline_walk/0.jpg", "/exercises/brisk_incline_walk/1.jpg"]
+    "demo_images": ["/exercises/brisk_incline_walk/0.jpg", "/exercises/brisk_incline_walk/1.jpg"],
+    "cues": [
+      "上身自然挺直微前倾，双臂配合步频自然摆动",
+      "脚跟先着地平滑滚动过渡到前脚掌蹬离，步幅均匀",
+      "以呼吸微促但仍可完整对话的强度控制速度与坡度"
+    ],
+    "common_mistakes": [
+      "双手紧抓跑步机扶手挂在器械上借力",
+      "过度低头含胸或步幅过大"
+    ]
   },
   {
     "exercise_id": "burpee",
@@ -305,6 +557,15 @@
     "primary_muscles": ["quads", "chest"],
     "secondary_muscles": ["core", "shoulders"],
     "is_compound": true,
-    "demo_images": ["/exercises/burpee/0.jpg", "/exercises/burpee/1.jpg"]
+    "demo_images": ["/exercises/burpee/0.jpg", "/exercises/burpee/1.jpg"],
+    "cues": [
+      "下蹲双手稳撑肩下方，向后收腿呈平板支撑时收紧核心不塌腰",
+      "收脚落地踩实全脚掌后再发力向上轻跳",
+      "落地顺势屈髋屈膝缓冲，按稳定节奏衔接呼吸"
+    ],
+    "common_mistakes": [
+      "后撑瞬间塌腰下坠冲击腰部",
+      "落地僵硬未缓冲导致膝踝冲击过大"
+    ]
   }
 ]

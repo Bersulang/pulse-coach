@@ -33,6 +33,8 @@ class ExerciseRecord(BaseModel):
     secondary_muscles: tuple[MuscleGroup, ...] = ()
     is_compound: bool = False
     demo_images: tuple[str, ...] = ()
+    cues: tuple[str, ...] = ()
+    common_mistakes: tuple[str, ...] = ()
 
 
 class FoodRecord(BaseModel):

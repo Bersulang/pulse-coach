@@ -26,6 +26,13 @@ from app.core.repository import (
     upsert_idempotent_response,
 )
 from app.core.weekly_adapt import run_weekly_adapt_service, serialize_weekly_review_snapshot
+from app.projections.docs import (
+    DocsProjector,
+    build_monthly_report_card,
+    compute_monthly_report_data,
+    format_year_month,
+    previous_year_month,
+)
 from app.projections.outbox import OutboxWorker
 from app.schemas.telemetry import HeartbeatEvent, HeartbeatResult, ProactiveEventType
 
@@ -530,12 +537,117 @@ async def dispatch_weekly_review(
     )
 
 
+async def dispatch_monthly_report(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    now_utc: datetime | None = None,
+    notify_fn: ProactiveNotifyFn | None = None,
+    docs_projector: DocsProjector | None = None,
+) -> HeartbeatEvent | None:
+    """月度复盘报告（当地每月 1 日 09:00）：按 (user_id, 年月) 幂等，熔断日顺延至次日 09:00。"""
+    effective_now = _normalize_utc(now_utc)
+    profile = await get_user_profile(session, user_id)
+    tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
+    if is_quiet_hours(tz_name, effective_now):
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type="monthly_report",
+            sent=False,
+            reason="quiet_hours",
+        )
+
+    today = effective_now.astimezone(_resolve_timezone(tz_name)).date()
+    prev_y, prev_m = previous_year_month(today)
+    prev_ym = format_year_month(prev_y, prev_m)
+
+    sent_key = f"monthly_report_sent:{user_id}:{prev_ym}"
+    if await get_idempotent_response(session, sent_key) is not None:
+        return HeartbeatEvent(
+            user_id=user_id,
+            event_type="monthly_report",
+            sent=False,
+            reason="cooldown",
+        )
+
+    defer_key = f"monthly_report_defer:{user_id}:{prev_ym}"
+    if await get_safety_blocked_day(session, user_id, today) is not None:
+        next_day = today + timedelta(days=1)
+        await upsert_idempotent_response(
+            session,
+            idempotency_key=defer_key,
+            event_type="monthly_report_defer",
+            snapshot={"defer_until": next_day.isoformat(), "year_month": prev_ym},
+        )
+        await session.commit()
+        return None
+
+    active_plan = await get_active_plan(session, user_id)
+    if active_plan is None:
+        return None
+
+    if docs_projector is not None:
+        report_data, doc_url = await docs_projector.generate_monthly_report_doc(
+            session,
+            user_id,
+            year=prev_y,
+            month=prev_m,
+        )
+    else:
+        report_data = await compute_monthly_report_data(
+            session,
+            user_id,
+            year=prev_y,
+            month=prev_m,
+        )
+        doc_url = None
+
+    card = build_monthly_report_card(report_data, doc_url=doc_url)
+    payload: dict[str, Any] = {
+        "year": prev_y,
+        "month": prev_m,
+        "year_month": prev_ym,
+        "doc_url": doc_url,
+        "card_title": card.title,
+        "card_body": card.markdown_body,
+        "is_sparse": report_data.is_sparse,
+        "local_date": today.isoformat(),
+    }
+    evt = await _dispatch_proactive_event(
+        session,
+        user_id=user_id,
+        today=today,
+        event_type="monthly_report",
+        message=card.markdown_body,
+        payload=payload,
+        notify_fn=notify_fn,
+    )
+    if evt.sent:
+        async with AsyncSessionLocal() as mark_session:
+            await upsert_idempotent_response(
+                mark_session,
+                idempotency_key=sent_key,
+                event_type="monthly_report_sent",
+                snapshot={
+                    "year_month": prev_ym,
+                    "sent_date": today.isoformat(),
+                    "doc_url": doc_url,
+                },
+            )
+            await mark_session.execute(
+                delete(EventIdempotencyLog).where(EventIdempotencyLog.idempotency_key == defer_key)
+            )
+            await mark_session.commit()
+    return evt
+
+
 async def run_proactive_heartbeat(
     session: AsyncSession,
     *,
     now_utc: datetime | None = None,
     user_ids: Sequence[str] | None = None,
     notify_fn: ProactiveNotifyFn | None = None,
+    docs_projector: DocsProjector | None = None,
 ) -> HeartbeatResult:
     """执行主动式心跳扫描：与进程内 Outbox 共享静默期、每日 3 条封顶与冷却键去重。"""
     explicit_now = now_utc is not None
@@ -622,6 +734,31 @@ async def run_proactive_heartbeat(
             )
             _record_event(weekly_evt)
 
+        # Trigger 5: 月度复盘报告（当地每月 1 日 09:00，或安全熔断顺延日 09:00 及以后）
+        if local_now.hour >= 9:
+            local_today = local_now.date()
+            prev_y, prev_m = previous_year_month(local_today)
+            prev_ym = format_year_month(prev_y, prev_m)
+            should_run_monthly = local_today.day == 1
+            if not should_run_monthly:
+                defer_snap = await get_idempotent_response(
+                    session,
+                    f"monthly_report_defer:{uid}:{prev_ym}",
+                )
+                if isinstance(defer_snap, dict):
+                    defer_until = str(defer_snap.get("defer_until") or "")
+                    if defer_until and local_today.isoformat() >= defer_until:
+                        should_run_monthly = True
+            if should_run_monthly:
+                monthly_evt = await dispatch_monthly_report(
+                    session,
+                    user_id=uid,
+                    now_utc=effective_now,
+                    notify_fn=notify_fn,
+                    docs_projector=docs_projector,
+                )
+                _record_event(monthly_evt)
+
     if any_saved:
         await session.commit()
 
@@ -650,8 +787,9 @@ def register_proactive_handlers(
     notify_fn: ProactiveNotifyFn,
     pre_evening_readback: PreEveningReadbackFn | None = None,
     freebusy_suggester: FreebusySuggesterFn | None = None,
+    docs_projector: DocsProjector | None = None,
 ) -> None:
-    """将进程内主动关怀任务（晨间问候 / 断更关怀 / 晚间卡片）注册到 OutboxWorker。"""
+    """将进程内主动关怀任务（晨间/断更/晚间/周复盘/月报）注册到 OutboxWorker。"""
 
     async def _handle_morning_checkin(session: AsyncSession, payload: dict[str, Any]) -> None:
         user_id = str(payload.get("user_id") or "").strip()
@@ -708,7 +846,22 @@ def register_proactive_handlers(
         if evt is not None and evt.reason == "send_failed":
             raise RuntimeError("周日复盘卡片发送失败")
 
+    async def _handle_monthly_report(session: AsyncSession, payload: dict[str, Any]) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        if not user_id:
+            return
+        evt = await dispatch_monthly_report(
+            session,
+            user_id=user_id,
+            now_utc=_parse_job_now_utc(payload),
+            notify_fn=notify_fn,
+            docs_projector=docs_projector,
+        )
+        if evt is not None and evt.reason == "send_failed":
+            raise RuntimeError("月度复盘卡片发送失败")
+
     worker.register_handler("proactive_morning_checkin", _handle_morning_checkin)
     worker.register_handler("proactive_inactivity_check", _handle_inactivity_check)
     worker.register_handler("proactive_evening_check", _handle_evening_check)
     worker.register_handler("proactive_weekly_review", _handle_weekly_review)
+    worker.register_handler("proactive_monthly_report", _handle_monthly_report)

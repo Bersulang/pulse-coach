@@ -21,6 +21,7 @@ ProactiveEventType = Literal[
     "inactivity_care",
     "evening_check",
     "weekly_review",
+    "monthly_report",
 ]
 ProgressionAction = Literal["progress", "maintain", "deload", "diet_break"]
 MemoryCategory = Literal[

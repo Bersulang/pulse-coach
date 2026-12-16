@@ -46,6 +46,7 @@ from app.projections.bitable_client import (
     BitableViewSpec,
     iter_batches,
 )
+from app.projections.docs import get_exercise_manual_links
 from app.projections.outbox import OutboxWorker
 from app.schemas.fitness import ExerciseItem, WorkoutPlan
 from app.schemas.telemetry import WorkoutLogStatus, WorkoutSetRecord
@@ -650,6 +651,7 @@ class WorkbookProjector:
 
         workout_plan = WorkoutPlan.model_validate(active_plan.workout_plan)
         table_id = str(wb.table_ids["workout"])
+        manual_url, manual_anchors = await get_exercise_manual_links(session, user_id)
         overrides_by_date = await list_daily_session_overrides(
             session,
             user_id,
@@ -683,13 +685,18 @@ class WorkbookProjector:
                 adjust_reason = ""
             for idx, ex in enumerate(day_plan.exercises, start=1):
                 entity_id = f"{cur_date.isoformat()}:{idx}"
+                anchor_id = manual_anchors.get(ex.exercise_id)
+                if manual_url and anchor_id:
+                    manual_link = f"{manual_url}#{anchor_id}"
+                else:
+                    manual_link = manual_url or ""
                 raw_backend = {
                     "日期": date_to_bitable_ms(cur_date, tz_name),
                     "动作": ex.name,
                     "目标组数×次数": _format_target_sets_reps(ex),
                     "组间休息（秒）": ex.rest_seconds,
                     "目标重量或RPE": _format_target_weight_or_note(ex),
-                    "动作说明链接": "",
+                    "动作说明链接": manual_link,
                     "调整原因": adjust_reason,
                     "计划版本": active_plan.plan_version,
                 }

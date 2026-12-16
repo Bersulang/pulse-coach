@@ -65,6 +65,13 @@ def _should_enqueue_pin(user_id: str) -> bool:
     )
 
 
+def _should_enqueue_docs(user_id: str) -> bool:
+    """仅对 feishu_ 前缀用户、且飞书长连接与云文档开关均开启时写入 Outbox。"""
+    return bool(
+        user_id.startswith("feishu_") and settings.feishu_enable_ws and settings.feishu_docs_enabled
+    )
+
+
 async def ensure_user(session: AsyncSession, user_id: str, *, is_sandbox: bool) -> None:
     """幂等确保 users 主记录存在；匿名沙盒用户自动打上 1 小时过期 TTL。"""
     expires_at = datetime.now(UTC) + _SANDBOX_TTL if is_sandbox else None
@@ -252,6 +259,17 @@ async def activate_approved_plan(
                 "trigger": "plan_activated",
             },
             dedupe_key=f"pin_refresh:{user_id}",
+        )
+    if _should_enqueue_docs(user_id):
+        await enqueue_projection(
+            session,
+            job_type="docs_sync_exercise_manual",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "active_plan",
+                "entity_id": plan.id,
+            },
+            dedupe_key=f"docs_sync_exercise_manual:{user_id}",
         )
     return next_version, plan
 
@@ -963,6 +981,17 @@ async def update_active_plan_with_optimistic_lock(
                 "entity_id": plan_id,
             },
             dedupe_key=f"calendar_sync_plan:{user_id}",
+        )
+    if workout_plan is not None and _should_enqueue_docs(user_id):
+        await enqueue_projection(
+            session,
+            job_type="docs_sync_exercise_manual",
+            entity_ref={
+                "user_id": user_id,
+                "entity_type": "active_plan",
+                "entity_id": plan_id,
+            },
+            dedupe_key=f"docs_sync_exercise_manual:{user_id}",
         )
     # 注意：日级调课不触发 pin_refresh，防止黄/红灯日子频繁发卡刷屏
     return expected_version + 1

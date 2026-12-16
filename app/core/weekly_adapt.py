@@ -20,6 +20,7 @@ from app.core.repository import (
     resolve_local_date,
     update_active_plan_with_optimistic_lock,
     upsert_daily_session_override,
+    upsert_idempotent_response,
 )
 from app.schemas.fitness import GoalPolicy, UserProfile, WorkoutPlan
 from app.schemas.telemetry import OverrideMode, WeeklyAdaptResult
@@ -287,6 +288,16 @@ async def adopt_weekly_review_service(
 
     # Diet Break 仅记录确认，不自动改动每日热量目标
     if progression_action == "diet_break":
+        await upsert_idempotent_response(
+            session,
+            idempotency_key=f"weekly_review_adopted:{user_id}:{eval_date.isoformat()}",
+            event_type="weekly_review_adopted",
+            snapshot={
+                "evaluated_date": eval_date.isoformat(),
+                "progression_action": progression_action,
+                "diet_break_manual": True,
+            },
+        )
         target_hint = f"（参考维持热量约 **{new_tdee:.0f} kcal**）" if new_tdee is not None else ""
         return WeeklyAdoptOutcome(
             applied=True,
@@ -416,6 +427,20 @@ async def adopt_weekly_review_service(
 
     if not lines:
         lines.append("当前复盘无须变更计划参数，已保留现有安排。")
+
+    await upsert_idempotent_response(
+        session,
+        idempotency_key=f"weekly_review_adopted:{user_id}:{eval_date.isoformat()}",
+        event_type="weekly_review_adopted",
+        snapshot={
+            "evaluated_date": eval_date.isoformat(),
+            "progression_action": progression_action,
+            "tdee_updated": tdee_updated,
+            "new_tdee_target": tdee_to_write,
+            "progress_changes": list(progress_changes),
+            "deload_dates": list(deload_dates),
+        },
+    )
 
     return WeeklyAdoptOutcome(
         applied=True,

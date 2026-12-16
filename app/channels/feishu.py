@@ -54,6 +54,7 @@ from app.core.repository import (
     get_feishu_workbook,
     get_idempotent_response,
     get_latest_readiness_score_on_date,
+    get_latest_weekly_review_summary,
     get_or_create_thread_run,
     get_safety_blocked_day,
     get_thread_run,
@@ -72,8 +73,6 @@ from app.core.repository import (
 from app.core.weekly_adapt import (
     adopt_weekly_review_service,
     is_weekly_review_actionable,
-    run_weekly_adapt_service,
-    serialize_weekly_review_snapshot,
 )
 from app.projections.capabilities import clear_capability_unavailable
 from app.projections.outbox import enqueue_projection
@@ -412,6 +411,28 @@ def build_proactive_card(
             title="周日复盘 · 训练与营养评估",
             theme="blue",
             markdown_body=message,
+        )
+    if event_type == "monthly_report":
+        doc_url = str(meta.get("doc_url") or "").strip() or None
+        card_title = str(meta.get("card_title") or "月度训练与营养月报")
+        card_body = str(meta.get("card_body") or message)
+        actions = (
+            [
+                QuickAction(
+                    label="打开月报",
+                    action_id="open_monthly_report",
+                    style="primary",
+                    url=doc_url,
+                )
+            ]
+            if doc_url
+            else []
+        )
+        return CoachCard(
+            title=card_title,
+            theme="blue",
+            markdown_body=card_body,
+            actions=actions,
         )
     return CoachCard(
         title="Pulse-Coach 主动关怀",
@@ -1140,6 +1161,35 @@ class FeishuChannelAdapter:
                         await self.update_card(placeholder_id, resync_card)
                     else:
                         await self.send_card(open_id, resync_card)
+                    return reply
+
+                if text.strip() == "重新开启文档":
+                    async with AsyncSessionLocal() as session:
+                        await clear_capability_unavailable(session, user_id, "docs")
+                        await enqueue_projection(
+                            session,
+                            job_type="docs_sync_exercise_manual",
+                            entity_ref={
+                                "user_id": user_id,
+                                "entity_type": "active_plan",
+                                "entity_id": "manual_reenable_docs",
+                            },
+                            dedupe_key=f"docs_sync_exercise_manual:{user_id}",
+                        )
+                        await session.commit()
+                    reply = CoachReply(
+                        intent="help",
+                        text="已重新开启飞书云文档同步，个人动作手册与后续月报将自动写入云文档。",
+                    )
+                    reenable_card = CoachCard(
+                        title="已重新开启飞书云文档",
+                        theme="green",
+                        markdown_body=reply.text,
+                    )
+                    if placeholder_id:
+                        await self.update_card(placeholder_id, reenable_card)
+                    else:
+                        await self.send_card(open_id, reenable_card)
                     return reply
 
                 if is_explicit_rebuild_text(text):
@@ -2599,41 +2649,43 @@ class FeishuChannelAdapter:
 
         if event_key == "menu_weekly_review":
             async with AsyncSessionLocal() as session:
-                profile = await get_user_profile(session, user_id)
-                active_plan = await get_active_plan(session, user_id)
-                if profile is None or active_plan is None:
-                    card = CoachCard(
-                        title="暂无可复盘计划",
-                        theme="blue",
-                        markdown_body=(
-                            "你还没有生效中的训练与饮食计划，完成建档并确认方案后即可随时查看周级复盘。"
-                        ),
-                    )
-                    review_snapshot = None
+                latest_review = await get_latest_weekly_review_summary(session, user_id)
+                if latest_review is not None and "progression_action" in latest_review:
+                    review_snapshot: dict[str, Any] | None = latest_review
+                    card = build_weekly_review_card(latest_review)
                 else:
-                    result, _, _ = await run_weekly_adapt_service(
-                        session,
-                        user_id=user_id,
-                    )
-                    review_snapshot = serialize_weekly_review_snapshot(result)
-                    card = build_weekly_review_card(review_snapshot)
+                    review_snapshot = None
+                    profile = await get_user_profile(session, user_id)
+                    active_plan = await get_active_plan(session, user_id)
+                    if profile is None or active_plan is None:
+                        card = CoachCard(
+                            title="暂无可复盘计划",
+                            theme="blue",
+                            markdown_body=(
+                                "你还没有生效中的训练与饮食计划，完成建档并确认方案后，"
+                                "每周日 20:00 自动推送复盘。"
+                            ),
+                        )
+                    else:
+                        card = CoachCard(
+                            title="暂无本周复盘",
+                            theme="blue",
+                            markdown_body="当前还没有最近的周复盘记录，每周日 20:00 自动推送复盘。",
+                        )
 
             sent_id = await self.send_card(open_id, card)
-            if review_snapshot is not None:
+            if (
+                sent_id
+                and review_snapshot is not None
+                and is_weekly_review_actionable(review_snapshot)
+            ):
                 async with AsyncSessionLocal() as cache_session:
                     await upsert_idempotent_response(
                         cache_session,
-                        idempotency_key=f"latest_weekly_review:{user_id}",
-                        event_type="latest_weekly_review",
+                        idempotency_key=f"feishu_weekly_review:{sent_id}",
+                        event_type="feishu_weekly_review",
                         snapshot=review_snapshot,
                     )
-                    if sent_id and is_weekly_review_actionable(review_snapshot):
-                        await upsert_idempotent_response(
-                            cache_session,
-                            idempotency_key=f"feishu_weekly_review:{sent_id}",
-                            event_type="feishu_weekly_review",
-                            snapshot=review_snapshot,
-                        )
                     await cache_session.commit()
             return card
 
