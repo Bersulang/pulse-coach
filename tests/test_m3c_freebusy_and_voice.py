@@ -109,7 +109,6 @@ async def _seed_user_plan(
     preferred_time: str = "19:00",
     session_minutes: int = 60,
     weekdays: tuple[int, ...] = (1, 3, 5),
-    is_sandbox: bool = False,
 ) -> str:
     profile = _sample_profile(
         tz=tz,
@@ -128,7 +127,7 @@ async def _seed_user_plan(
     )
     plan_id = f"pln_{uuid4().hex[:12]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=is_sandbox)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -227,7 +226,6 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
         self,
         *,
         owner_open_id: str = "",
-        is_sandbox: bool = True,
         calendar_projector: CalendarProjector | None = None,
         audio_bytes: bytes | None = b"OggS\x00fake-opus-payload",
         transcript: str | None = None,
@@ -236,7 +234,6 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
         self.app_id = "cli_m3c_fake"
         self._app_secret = "secret_m3c_fake"
         self.owner_open_id = owner_open_id
-        self.is_sandbox = is_sandbox
         self._workbook_projector = None
         self._calendar_projector = calendar_projector
         self._audio_bytes = audio_bytes
@@ -439,7 +436,6 @@ async def test_m3c_freebusy_reschedule_e2e_silent_degrade_and_la_timezone(
         # 3. 晨间问候提交后生成的准备度卡同样附带冲突提示与改期按钮
         adapter = _FakeFeishuAdapter(
             owner_open_id=open_id,
-            is_sandbox=False,
             calendar_projector=cal_projector,
         )
         ready_card = await adapter.handle_card_action_async(
@@ -558,11 +554,11 @@ async def test_m3c_voice_asr_flow_safety_limits_ssrf_and_reaction_resilience(
     idem_keys = [f"feishu_msg:{m}" for m in msg_ids]
 
     try:
-        await _seed_user_plan(user_id, is_sandbox=True)
+        await _seed_user_plan(user_id)
 
         # 1. 未配置 ASR -> 返回「转文字发送」友好指引卡片，不抛错
         monkeypatch.setattr(settings, "asr_api_key", None)
-        adapter_unconf = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+        adapter_unconf = _FakeFeishuAdapter(owner_open_id=open_id)
         rep_unconf = await adapter_unconf.handle_feishu_message_async(
             open_id=open_id,
             message_id=msg_ids[0],
@@ -588,7 +584,6 @@ async def test_m3c_voice_asr_flow_safety_limits_ssrf_and_reaction_resilience(
 
         adapter_big = _FakeFeishuAdapter(
             owner_open_id=open_id,
-            is_sandbox=True,
             audio_bytes=b"x" * (MAX_AUDIO_BYTES + 1),
         )
         rep_big = await adapter_big.handle_feishu_message_async(
@@ -606,7 +601,7 @@ async def test_m3c_voice_asr_flow_safety_limits_ssrf_and_reaction_resilience(
             await transcribe_audio(b"OggS-test")
         assert exc_info.value.error == ErrorCode.SSRF_BLOCKED
 
-        adapter_ssrf = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+        adapter_ssrf = _FakeFeishuAdapter(owner_open_id=open_id)
         rep_ssrf = await adapter_ssrf.handle_feishu_message_async(
             open_id=open_id,
             message_id=msg_ids[3],
@@ -620,7 +615,6 @@ async def test_m3c_voice_asr_flow_safety_limits_ssrf_and_reaction_resilience(
         monkeypatch.setattr(settings, "asr_base_url", "https://api.openai.com/v1")
         adapter_safe = _FakeFeishuAdapter(
             owner_open_id=open_id,
-            is_sandbox=True,
             transcript="我刚刚卧推突然胸口疼头晕",
             fail_reaction=True,
         )
@@ -658,21 +652,21 @@ async def test_m3c_rough_diet_text_and_voice_vs_budget_routing(
     card_ids_to_clean: list[str] = []
 
     try:
-        await _seed_user_plan(user_id, is_sandbox=True)
+        await _seed_user_plan(user_id)
 
         # 1. 「今天吃了多少」「今天还能吃多少」-> 仍严格走预算查询
         async with AsyncSessionLocal() as session:
             b1 = await handle_coach_message(
-                session, user_id=user_id, text="今天吃了多少", is_sandbox=True
+                session, user_id=user_id, text="今天吃了多少"
             )
             b2 = await handle_coach_message(
-                session, user_id=user_id, text="今天还能吃多少", is_sandbox=True
+                session, user_id=user_id, text="今天还能吃多少"
             )
             assert b1.intent == "budget_query" and b1.card_type == "budget"
             assert b2.intent == "budget_query" and b2.card_type == "budget"
 
         # 2. 文本「今天吃了一碗牛肉面」-> 粗记预览卡片 -> 点击确认入账，恰好写入 1 条 rough diet_log
-        adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+        adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         rough_reply = await adapter.handle_feishu_message_async(
             open_id=open_id,
             message_id=txt_msg_id,
@@ -707,7 +701,6 @@ async def test_m3c_rough_diet_text_and_voice_vs_budget_routing(
         monkeypatch.setattr(settings, "asr_base_url", "https://api.openai.com/v1")
         voice_adapter = _FakeFeishuAdapter(
             owner_open_id=open_id,
-            is_sandbox=True,
             transcript="午饭吃了黄焖鸡",
         )
         voice_reply = await voice_adapter.handle_feishu_message_async(
@@ -788,7 +781,6 @@ async def test_m3c_rework_reschedule_excludes_past_slots_before_now_plus_15min()
         cal_proj = CalendarProjector(cal_client, clock=lambda: now_1000_cst_utc)
         adapter = _FakeFeishuAdapter(
             owner_open_id=open_id,
-            is_sandbox=False,
             calendar_projector=cal_proj,
         )
         card = await adapter.handle_card_action_async(
@@ -832,7 +824,6 @@ async def test_m3c_rework_resync_calendar_clears_freebusy_unavailable() -> None:
         # 2. 用户发送「重新同步日历」-> 同步清除 calendar 与 freebusy 不可用标记
         adapter = _FakeFeishuAdapter(
             owner_open_id=open_id,
-            is_sandbox=False,
             calendar_projector=cal_proj,
         )
         resync_reply = await adapter.handle_feishu_message_async(

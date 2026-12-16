@@ -22,7 +22,7 @@ from app.core.repository import (
     get_user_profile,
     get_workout_log_on_date,
     has_any_biometric_on_date,
-    list_active_non_sandbox_users,
+    list_active_users,
     upsert_idempotent_response,
 )
 from app.core.weekly_adapt import run_weekly_adapt_service, serialize_weekly_review_snapshot
@@ -656,7 +656,7 @@ async def run_proactive_heartbeat(
     if user_ids is not None:
         target_user_ids = list(user_ids)
     else:
-        users = await list_active_non_sandbox_users(session)
+        users = await list_active_users(session)
         target_user_ids = [u.id for u in users]
 
     notifications_sent = 0

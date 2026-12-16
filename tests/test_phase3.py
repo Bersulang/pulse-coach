@@ -42,6 +42,7 @@ from app.schemas.diet import MealFoodEstimate
 from app.schemas.fitness import DailyWorkout, DietPlan, ExerciseItem, UserProfile, WorkoutPlan
 from app.schemas.telemetry import BiometricInput
 from app.tools.metabolism import build_goal_policy
+from tests.conftest import bearer_headers
 
 
 async def _cleanup_phase3_test_user(user_id: str) -> None:
@@ -123,7 +124,6 @@ def _sample_workout_plan(day_index: int = 1) -> WorkoutPlan:
 async def _seed_user_with_plan(
     user_id: str,
     *,
-    is_sandbox: bool = True,
     day_index: int = 1,
     tdee_target: float = 2100.0,
     bmr: float = 1680.0,
@@ -141,7 +141,7 @@ async def _seed_user_with_plan(
     )
     plan_id = f"pln_{uuid4().hex[:12]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=is_sandbox)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -209,14 +209,15 @@ def test_parse_telemetry_command_json_and_kv_aliases() -> None:
     assert kv.weight_kg == 75.2
 
     js = parse_telemetry_command(
-        '#telemetry {"sleep": 7.5, "hrv": 60, "rhr": 55, "weight": 74.1, "source": "mock_panel"}'
+        '#telemetry {"sleep": 7.5, "hrv": 60, "rhr": 55, "weight": 74.1, '
+        '"source": "manual_checkin"}'
     )
     assert js is not None
     assert js.sleep_hours == 7.5
     assert js.hrv == 60.0
     assert js.rhr == 55
     assert js.weight_kg == 74.1
-    assert js.source == "mock_panel"
+    assert js.source == "manual_checkin"
 
     assert parse_telemetry_command("hello world") is None
     assert parse_telemetry_command("#telemetry ") is None
@@ -327,8 +328,8 @@ async def test_webhook_token_rotation_and_biometrics_push(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"p3_wh_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
 
     try:
         r1 = await api_client.post("/api/v1/telemetry/webhook-token/rotate", headers=headers)
@@ -371,12 +372,12 @@ async def test_daily_autoregulation_full_lifecycle_and_workout_checkin(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"p3_daily_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
     target_date = date(2026, 5, 4)  # Monday -> day_index == 1
 
     try:
-        plan_id = await _seed_user_with_plan(user_id, is_sandbox=True, day_index=1)
+        plan_id = await _seed_user_with_plan(user_id, day_index=1)
 
         # 1. 医疗红线主诉 -> 0-Token 安全熔断
         red_flag_resp = await api_client.post(
@@ -526,13 +527,13 @@ async def test_weekly_adaptation_gates_and_clamped_tdee_update(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"p3_week_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
     eval_date = date(2026, 5, 17)
 
     try:
         plan_id = await _seed_user_with_plan(
-            user_id, is_sandbox=True, tdee_target=2100.0, bmr=1680.0
+            user_id, tdee_target=2100.0, bmr=1680.0
         )
 
         # 预置 14 天平台期体重（75.0kg）与仅 rough 粗略饮食记录
@@ -655,7 +656,7 @@ async def test_proactive_heartbeat_auth_quiet_hours_and_cooldown(
     monkeypatch.setattr(settings, "cron_secret", SecretStr(cron_secret))
 
     try:
-        await _seed_user_with_plan(user_id, is_sandbox=False, day_index=1)
+        await _seed_user_with_plan(user_id, day_index=1)
 
         # 1. 缺失或错误密钥 -> 401 / 1002
         unauth_1 = await api_client.post("/api/v1/cron/heartbeat", json={"user_ids": [user_id]})
@@ -722,11 +723,11 @@ async def test_single_window_chat_message_and_memories(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"p3_chat_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
 
     try:
-        await _seed_user_with_plan(user_id, is_sandbox=True, tdee_target=1900.0)
+        await _seed_user_with_plan(user_id, tdee_target=1900.0)
 
         # 1. #telemetry 体征指令
         tele_resp = await api_client.post(
@@ -787,11 +788,10 @@ _TINY_PNG = (
 class _FakeFeishuAdapter(FeishuChannelAdapter):
     """零网络依赖的飞书适配器测试替身，完整记录发卡与 Patch 行为。"""
 
-    def __init__(self, *, owner_open_id: str = "", is_sandbox: bool = True) -> None:
+    def __init__(self, *, owner_open_id: str = "") -> None:
         self.app_id = "cli_test_fake"
         self._app_secret = "secret_test_fake"
         self.owner_open_id = owner_open_id
-        self.is_sandbox = is_sandbox
         self.sent_cards: list[tuple[str, str, CoachCard]] = []
         self.updated_cards: list[tuple[str, CoachCard]] = []
         self.reactions: list[tuple[str, str]] = []
@@ -861,7 +861,7 @@ async def test_feishu_message_dedup_and_preview_cache() -> None:
     open_id = f"ou_dedup_{suffix}"
     user_id = f"feishu_{open_id}"
     incoming_msg_id = f"om_in_{suffix}"
-    adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+    adapter = _FakeFeishuAdapter(owner_open_id=open_id)
     card_msg_id: str | None = None
 
     try:
@@ -922,11 +922,11 @@ async def test_feishu_card_action_callbacks_confirm_discard_readiness_and_guards
     missing_msg_id = f"om_missing_{suffix}"
     callback_msg_id = f"om_cb_{suffix}"
 
-    adapter = _FakeFeishuAdapter(owner_open_id=owner_open_id, is_sandbox=True)
+    adapter = _FakeFeishuAdapter(owner_open_id=owner_open_id)
     card_msg_id: str | None = None
 
     try:
-        await _seed_user_with_plan(user_id, is_sandbox=True, tdee_target=2000.0)
+        await _seed_user_with_plan(user_id, tdee_target=2000.0)
 
         # 1. 先发送一张餐食图片，生成预览卡片并写入服务端预览缓存
         preview_reply = await adapter.handle_feishu_message_async(
@@ -1085,14 +1085,14 @@ async def test_feishu_card_action_confirm_failure_preserves_buttons_and_retries(
     owner_open_id = f"ou_retry_{suffix}"
     user_id = f"feishu_{owner_open_id}"
     incoming_msg_id = f"om_retry_in_{suffix}"
-    adapter = _FakeFeishuAdapter(owner_open_id=owner_open_id, is_sandbox=True)
+    adapter = _FakeFeishuAdapter(owner_open_id=owner_open_id)
     card_msg_id: str | None = None
 
     async def _failing_confirm(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("模拟入账/再平衡服务临时故障")
 
     try:
-        await _seed_user_with_plan(user_id, is_sandbox=True, tdee_target=2100.0)
+        await _seed_user_with_plan(user_id, tdee_target=2100.0)
 
         preview_reply = await adapter.handle_feishu_message_async(
             open_id=owner_open_id,

@@ -11,7 +11,7 @@ from app.schemas.fitness import ConfidenceLevel, DailyWorkout, MuscleGroup
 # 1. 受控词表与遥测/演进枚举 (Telemetry, Readiness & Adaptation Taxonomy)
 # =============================================================================
 
-BiometricSource = Literal["apple_watch", "mock_panel", "manual_checkin", "nlp_inferred"]
+BiometricSource = Literal["apple_watch", "manual_checkin", "nlp_inferred"]
 ReadinessZone = Literal["green", "yellow", "red"]
 ReadinessLevel = Literal["A", "B", "C"]
 OverrideMode = Literal["deload", "active_recovery", "keep"]

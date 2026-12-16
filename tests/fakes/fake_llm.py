@@ -408,7 +408,7 @@ def _split_deterministic_chunks(text: str, chunk_size: int = 18) -> list[str]:
 
 
 class FakeStructuredChatModel(BaseChatModel):
-    """官网沙盒与零成本评测专用的确定性 Mock 模型切面（对应 ADR-11）。
+    """测试专用的确定性假模型（仅存在于 tests/，生产代码不引用）。
 
     默认开启 simulate_retry=True：首轮训练草案故意触发一次轻度休息秒数违规，
     真实跑通 HeadCoachValidator 拦截 → Send() 定向单边重跑 → 二轮自愈全过程。
@@ -512,3 +512,31 @@ class FakeStructuredChatModel(BaseChatModel):
 
         fn: Callable[[Any], BaseModel] = _invoke
         return RunnableLambda(fn)
+
+
+class FakeLLMRegistry:
+    """测试中替换 `app.core.llm._create_chat_model` 的假模型注册表。
+
+    默认每次调用返回一个新的 `FakeStructuredChatModel`；用例可通过 `use(model)`
+    指定后续所有 `get_llm` 调用都返回同一个实例（如 Spy、故意失败的模型）。
+    """
+
+    def __init__(self) -> None:
+        self._pinned: BaseChatModel | None = None
+        self.calls: list[dict[str, Any]] = []
+
+    def use(self, model: BaseChatModel | None) -> None:
+        self._pinned = model
+
+    def reset(self) -> None:
+        self._pinned = None
+        self.calls.clear()
+
+    def create(self, **kwargs: Any) -> BaseChatModel:
+        self.calls.append(dict(kwargs))
+        if self._pinned is not None:
+            return self._pinned
+        return FakeStructuredChatModel()
+
+
+fake_llm_registry = FakeLLMRegistry()

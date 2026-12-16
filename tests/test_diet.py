@@ -18,6 +18,7 @@ from app.tools.diet_vision import (
     calculate_nutrition_label_preview,
     recompute_confirmed_items,
 )
+from tests.conftest import bearer_headers
 
 _VALID_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
 _VALID_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -206,8 +207,8 @@ async def test_analyze_photo_and_rough_preview_do_not_write_db(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"diet_prev_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
 
     try:
         # 1. 伪造文本文件上传识图应被 422 / 1001 拦截
@@ -278,8 +279,8 @@ async def test_confirm_without_active_plan_and_today_budget(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"diet_noplan_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
     target_date = "2026-05-01"
 
     try:
@@ -332,15 +333,15 @@ async def test_active_plan_diet_lifecycle_idempotency_allergen_rebalance_and_rec
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"diet_life_{uuid4().hex[:8]}"
-    user_id = f"sbx_{session_key}"
-    headers = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
+    user_id = f"usr_{session_key}"
+    headers = bearer_headers(f"usr_{session_key}")
     target_date = "2026-05-02"
     restrictions = {"peanut_allergy", "dairy_intolerance", "vegan"}
 
     try:
         # 预置严格过敏原画像与 1800 kcal 生效计划（SSOT）
         async with AsyncSessionLocal() as session:
-            await ensure_user(session, user_id, is_sandbox=True)
+            await ensure_user(session, user_id)
             profile = UserProfile(
                 gender="male",
                 age=28,

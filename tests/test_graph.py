@@ -3,12 +3,12 @@ from langgraph.types import Command
 
 from app.agent.graphs import build_plan_generation_graph
 from app.agent.nodes.intake import UserProfilePatch, merge_user_profile
-from app.core.mock_llm import FakeStructuredChatModel
+from tests.fakes.fake_llm import FakeStructuredChatModel, fake_llm_registry
 
 
 async def test_graph_parallel_targeted_retry_and_hitl_resume() -> None:
     graph = build_plan_generation_graph()
-    cfg = {"configurable": {"thread_id": "test_targeted_retry", "use_mock": True}}
+    cfg = {"configurable": {"thread_id": "test_targeted_retry"}}
 
     trace: list[str] = []
     async for chunk in graph.astream(
@@ -44,12 +44,8 @@ async def test_graph_parallel_targeted_retry_and_hitl_resume() -> None:
 
 async def test_graph_retry_exhaustion_routes_to_safe_fallback() -> None:
     graph = build_plan_generation_graph()
-    cfg = {
-        "configurable": {
-            "thread_id": "test_fallback",
-            "llm_override": FakeStructuredChatModel(always_fail_workout=True),
-        }
-    }
+    fake_llm_registry.use(FakeStructuredChatModel(always_fail_workout=True))
+    cfg = {"configurable": {"thread_id": "test_fallback"}}
 
     trace: list[str] = []
     async for chunk in graph.astream(
@@ -73,7 +69,7 @@ async def test_graph_retry_exhaustion_routes_to_safe_fallback() -> None:
 
 async def test_graph_medical_red_flag_short_circuits_at_intake() -> None:
     graph = build_plan_generation_graph()
-    cfg = {"configurable": {"thread_id": "test_medical_block", "use_mock": True}}
+    cfg = {"configurable": {"thread_id": "test_medical_block"}}
 
     trace: list[str] = []
     async for chunk in graph.astream(
@@ -104,7 +100,7 @@ async def test_multiturn_intake_patch_preserves_prior_fields() -> None:
     assert "不吃香菜" in p2.raw_notes and "晚间训练" in p2.raw_notes
 
     graph = build_plan_generation_graph()
-    cfg = {"configurable": {"thread_id": "test_multiturn", "use_mock": True}}
+    cfg = {"configurable": {"thread_id": "test_multiturn"}}
 
     turn1 = await graph.ainvoke(
         {"user_id": "u_4", "messages": [HumanMessage(content="男28岁，有哑铃，想减脂")]},

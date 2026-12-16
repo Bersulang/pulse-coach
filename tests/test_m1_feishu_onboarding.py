@@ -18,11 +18,12 @@ from app.channels.feishu import (
 )
 from app.channels.feishu_onboarding import parse_onboarding_form
 from app.core.database import AsyncSessionLocal
-from app.core.mock_llm import FakeStructuredChatModel
 from app.core.models import ActivePlan, EventIdempotencyLog, ThreadRun, User, UserProfileModel
 from app.core.repository import ensure_user, upsert_user_profile
 from app.schemas.fitness import DailyWorkout, DietPlan, ExerciseItem, UserProfile, WorkoutPlan
 from app.tools.metabolism import build_goal_policy
+from tests.conftest import bearer_headers
+from tests.fakes.fake_llm import FakeStructuredChatModel
 
 _TINY_PNG = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -38,14 +39,12 @@ class _M1FakeFeishuAdapter(FeishuChannelAdapter):
         self,
         *,
         owner_open_id: str = "",
-        is_sandbox: bool = True,
         plan_graph: Any | None = None,
         fail_reaction: bool = False,
     ) -> None:
         self.app_id = "cli_m1_fake"
         self._app_secret = "secret_m1_fake"
         self.owner_open_id = owner_open_id
-        self.is_sandbox = is_sandbox
         self._plan_graph = plan_graph or build_plan_generation_graph()
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._fail_reaction = fail_reaction
@@ -195,7 +194,7 @@ async def test_m1_end_to_end_onboarding_to_active_plan_and_idempotent_approve() 
     open_id = f"ou_m1_e2e_{suffix}"
     user_id = f"feishu_{open_id}"
     msg_1 = f"om_m1_hello_{suffix}"
-    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id)
     extra_keys: list[str] = [f"feishu_msg:{msg_1}"]
 
     try:
@@ -315,7 +314,7 @@ async def test_m1_parq_red_flag_blocks_without_invoking_graph() -> None:
             yield  # pragma: no cover
 
     spy_graph = _NeverCallGraph()
-    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True, plan_graph=spy_graph)
+    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id, plan_graph=spy_graph)
 
     try:
         await adapter.handle_card_action_async(
@@ -367,7 +366,7 @@ async def test_m1_onboarding_form_validation_error_echoes_and_allows_resubmit() 
     suffix = uuid4().hex[:8]
     open_id = f"ou_m1_err_{suffix}"
     form_msg_id = f"om_err_form_{suffix}"
-    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id)
     extra_keys = [f"feishu_card_action:{form_msg_id}"]
 
     try:
@@ -417,7 +416,7 @@ async def test_m1_plan_revision_injects_feedback_and_enforces_3_round_limit(
     suffix = uuid4().hex[:8]
     open_id = f"ou_m1_rev_{suffix}"
     form_msg_id = f"om_rev_form_{suffix}"
-    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id)
     extra_keys: list[str] = [f"feishu_card_action:{form_msg_id}"]
     captured_payloads: list[tuple[str, dict[str, Any]]] = []
 
@@ -539,7 +538,6 @@ async def test_m1_graph_failure_marks_thread_failed_and_retry_recovers() -> None
 
     adapter = _M1FakeFeishuAdapter(
         owner_open_id=open_id,
-        is_sandbox=True,
         plan_graph=_ExplodingGraph(),
     )
 
@@ -620,7 +618,7 @@ async def test_m1_bot_menu_dispatch_whitelist_and_existing_plan_guard() -> None:
     suffix = uuid4().hex[:8]
     open_id = f"ou_m1_menu_{suffix}"
     user_id = f"feishu_{open_id}"
-    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=True)
+    adapter = _M1FakeFeishuAdapter(owner_open_id=open_id)
     extra_keys: list[str] = []
 
     try:
@@ -713,7 +711,7 @@ async def test_m1_bot_menu_dispatch_whitelist_and_existing_plan_guard() -> None:
             meals=[],
         )
         async with AsyncSessionLocal() as session:
-            await ensure_user(session, user_id, is_sandbox=True)
+            await ensure_user(session, user_id)
             await upsert_user_profile(session, user_id, profile)
             session.add(
                 ActivePlan(
@@ -799,7 +797,6 @@ async def test_m1_image_reaction_failure_does_not_block_diet_preview() -> None:
     img_msg_id = f"om_img_fail_{suffix}"
     adapter = _M1FakeFeishuAdapter(
         owner_open_id=open_id,
-        is_sandbox=True,
         fail_reaction=True,
     )
     extra_keys: list[str] = [f"feishu_msg:{img_msg_id}"]
@@ -835,8 +832,8 @@ async def test_m1_routing_guards_active_plan_fast_paths_and_no_plan_telemetry() 
     active_user_id = f"feishu_{active_open_id}"
     noplan_open_id = f"ou_m1_nop_{suffix}"
 
-    active_adapter = _M1FakeFeishuAdapter(owner_open_id=active_open_id, is_sandbox=True)
-    noplan_adapter = _M1FakeFeishuAdapter(owner_open_id=noplan_open_id, is_sandbox=True)
+    active_adapter = _M1FakeFeishuAdapter(owner_open_id=active_open_id)
+    noplan_adapter = _M1FakeFeishuAdapter(owner_open_id=noplan_open_id)
     active_keys: list[str] = []
     noplan_keys: list[str] = []
 
@@ -883,7 +880,7 @@ async def test_m1_routing_guards_active_plan_fast_paths_and_no_plan_telemetry() 
             meals=[],
         )
         async with AsyncSessionLocal() as session:
-            await ensure_user(session, active_user_id, is_sandbox=True)
+            await ensure_user(session, active_user_id)
             await upsert_user_profile(session, active_user_id, profile)
             session.add(
                 ActivePlan(
@@ -967,7 +964,7 @@ async def test_m1_internal_exception_sanitized_in_card_and_sse_error_event(
     open_id = f"ou_m1_leak_{suffix}"
     form_msg_id = f"om_leak_form_{suffix}"
     session_key = f"sse_leak_{suffix}"
-    sbx_user_id = f"sbx_{session_key}"
+    usr_user_id = f"usr_{session_key}"
     extra_keys = [f"feishu_card_action:{form_msg_id}"]
     secret_err = "postgresql://u:secret@db:5432/x"
 
@@ -979,7 +976,6 @@ async def test_m1_internal_exception_sanitized_in_card_and_sse_error_event(
     leaky_graph = _LeakyGraph()
     adapter = _M1FakeFeishuAdapter(
         owner_open_id=open_id,
-        is_sandbox=True,
         plan_graph=leaky_graph,
     )
 
@@ -1022,7 +1018,7 @@ async def test_m1_internal_exception_sanitized_in_card_and_sse_error_event(
         resp = await api_client.post(
             "/api/v1/plans/generate",
             json={"message": "男28岁，想减脂，确认无高危病史"},
-            headers={"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key},
+            headers=bearer_headers(f"usr_{session_key}"),
         )
         assert resp.status_code == 200
         assert "secret" not in resp.text
@@ -1042,5 +1038,5 @@ async def test_m1_internal_exception_sanitized_in_card_and_sse_error_event(
     finally:
         await _cleanup_m1_user(open_id, extra_keys=extra_keys)
         async with AsyncSessionLocal() as session:
-            await session.execute(delete(User).where(User.id == sbx_user_id))
+            await session.execute(delete(User).where(User.id == usr_user_id))
             await session.commit()

@@ -23,7 +23,7 @@
   - **飞书 WebSocket 长连接 + Card JSON 2.0**：无需公网回调域名，遵循 3 秒瞬时 ACK + 占位卡片异步 Patch 铁律，支持单主人 `open_id` 白名单锁定。
   - **日级微循环**：支持 Apple Health 快捷指令（飞书 `#telemetry` 或 SHA-256 哈希鉴权 Webhook）宽容清洗入库，按 7 天个人基线计算绿/黄/红恢复度并支持组数降载、休息日互换与主动恢复归档。
   - **周级宏循环与主动关怀**：三重防稀疏门槛（≥14 天 + ≥3 次体重 + ≥70% 精算记录）+ 14~21 天 EMA 体重斜率钳位校准（`±150 kcal/周` + BMR 下限）；内置 22:30–07:30 静默窗口、单日 3 条上限与 24h 冷却幂等。
-- **生产级持久化与 0 成本沙盒切面**：PostgreSQL 10 张业务 SSOT 表（含 `coach_memories` 长期记忆表、单生效计划部分唯一索引、`plan_version` 乐观锁与 Alembic 迁移）与 `AsyncPostgresSaver` 物理隔离；支持 BYOK（`SecretStr` 内存零落盘 + SSRF 拦截）与 `X-Sandbox-Mode: true` 零 API Key 完整演示。
+- **生产级持久化**：PostgreSQL 业务 SSOT 表（含 `coach_memories` 长期记忆表、单生效计划部分唯一索引、`plan_version` 乐观锁与 Alembic 迁移）与 `AsyncPostgresSaver` 物理隔离；支持 BYOK（`SecretStr` 内存零落盘 + SSRF 拦截）。本项目定位为**每人自部署的飞书私人教练**，不提供模拟演示模式，运行需配置真实的 LLM API Key。
 
 ---
 
@@ -58,7 +58,7 @@
 
 无需购买服务器或域名，按 [docs/FEISHU_DEPLOY.md](./docs/FEISHU_DEPLOY.md) 约 10 分钟即可完成 **Neon + Hugging Face Spaces + 飞书长连接 + GitHub Actions 心跳 + iPhone 快捷指令** 全套上线。
 
-### 方式 B：本地开发与零 API Key 沙盒运行
+### 方式 B：本地开发运行
 
 确保已安装 [uv](https://docs.astral.sh/uv/) 与 Docker：
 
@@ -79,30 +79,7 @@ uv run alembic upgrade head
 uv run uvicorn app.main:app --reload
 ```
 
-无需配置任何 LLM API Key，带 `X-Sandbox-Mode: true` 即可零成本体验主规划编排、拍照记餐与单窗口对话：
-
-```bash
-# 1) 发起主规划生成（SSE 流式返回，留意响应头中的 X-Thread-Id）
-curl -N -i -X POST "http://127.0.0.1:8000/api/v1/plans/generate" \
-  -H "Content-Type: application/json" \
-  -H "X-Sandbox-Mode: true" \
-  -H "X-Sandbox-Session: demo01" \
-  -d '{"message": "男28岁，膝盖不舒服，家里有哑铃，想减脂，确认无高危病史"}'
-
-# 2) HITL 审批确认并原子落库（将 <thread_id> 替换为上一步响应头 X-Thread-Id）
-curl -X POST "http://127.0.0.1:8000/api/v1/agent/threads/<thread_id>/approve" \
-  -H "Content-Type: application/json" \
-  -H "X-Sandbox-Mode: true" \
-  -H "X-Sandbox-Session: demo01" \
-  -d '{"approved": true, "expected_version": 0}'
-
-# 3) 通过单聊天窗口上报体征，触发日级恢复度评估与调课建议
-curl -X POST "http://127.0.0.1:8000/api/v1/chat/message" \
-  -H "Content-Type: application/json" \
-  -H "X-Sandbox-Mode: true" \
-  -H "X-Sandbox-Session: demo01" \
-  -d '{"text": "#telemetry sleep=6.0 hrv=42 rhr=64 weight=74.8"}'
-```
+本地运行前请在 `.env` 中填写 `LLM_API_KEY`（DeepSeek 或其他 OpenAI 兼容模型），并按 [docs/FEISHU_DEPLOY.md](./docs/FEISHU_DEPLOY.md) 配置飞书自建应用；日常交互全部发生在飞书单聊、训练本与日历中。HTTP 接口仅作为集成调试入口，一律需要 Bearer 凭证。
 
 ### 代码检查与自动化测试
 
@@ -110,7 +87,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/chat/message" \
 # 代码规范与格式检查
 uv run ruff check app/ tests/ alembic/
 
-# 运行全套单元测试 + 真库 PostgreSQL 集成测试（覆盖 Phase 1~3 共 30 项用例）
+# 运行全套单元测试 + 真库 PostgreSQL 集成测试（测试内置确定性假模型 tests/fakes，离线运行、不消耗模型额度）
 uv run pytest -v
 ```
 
@@ -121,7 +98,7 @@ uv run pytest -v
 | 分组 | 方法与路径 | 说明 |
 | :--- | :--- | :--- |
 | **健康检查** | `GET /` | 服务健康检查（含 HF Spaces 探活） |
-| **Phase 1 主规划** | `POST /api/v1/plans/generate` | 发起或续写主规划编排（解耦式 SSE 流式推送，支持 BYOK 与沙盒） |
+| **Phase 1 主规划** | `POST /api/v1/plans/generate` | 发起或续写主规划编排（解耦式 SSE 流式推送，支持 BYOK；需 Bearer 鉴权） |
 | **Phase 1 主规划** | `GET /api/v1/agent/threads/{thread_id}/state` | 断线恢复与 Checkpointer 最新快照查询（防 IDOR + TTL） |
 | **Phase 1 主规划** | `POST /api/v1/agent/threads/{thread_id}/approve` | HITL 审批恢复（乐观锁校验 → `Command(resume)` → 原子落库） |
 | **Phase 1 主规划** | `GET /api/v1/plans/active` | 读取 PostgreSQL SSOT 当前生效训练与饮食计划 |
@@ -157,8 +134,8 @@ pulse-coach/
 ├── alembic/                       # PostgreSQL 迁移脚本（0001 核心 9 表 + 0002 长期记忆表）
 ├── app/
 │   ├── main.py                    # FastAPI 入口、Postgres Checkpointer 与飞书长连接生命周期
-│   ├── common/                    # 全局异常拦截、HMAC/沙盒/BYOK SSRF 护栏、图片校验
-│   ├── core/                      # 配置、多模型路由、Mock 切面、ORM、仓储、主动心跳引擎
+│   ├── common/                    # 全局异常拦截、HMAC Bearer 鉴权、BYOK SSRF 护栏、图片校验
+│   ├── core/                      # 配置、多模型路由、ORM、仓储、主动心跳引擎
 │   ├── channels/                  # 渠道适配层（通用 CoachCard + 飞书 WS/Card 2.0 适配器）
 │   ├── schemas/                   # 受控词表、Phase 1~3 请求/响应与 Draft/Domain DTO
 │   ├── tools/                     # 0-Token 确定性引擎（安全/代谢/硬过滤/饮食/Readiness/EMA 校准）

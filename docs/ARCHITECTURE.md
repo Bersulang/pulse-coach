@@ -1,5 +1,7 @@
 # Pulse-Coach 系统架构与工业级设计基线 (v2.0)
 
+> **v3.0 说明**：产品定位已改为「每人自部署的飞书私人教练」，交互层与部署形态以 [FEISHU_NATIVE_DESIGN.md](./FEISHU_NATIVE_DESIGN.md) 为准。本文中涉及官网沙盒、Mock 切面、匿名 `sbx_` 会话与前端 Mock 面板的内容均**已废弃**，代码中已移除，仅保留作历史记录；测试使用 `tests/fakes` 中的确定性假模型离线运行，生产代码不包含任何模拟开关。
+
 ## 1. 项目定位与核心工程铁律
 
 ### 1.1 项目定位
@@ -46,8 +48,8 @@
 | **ADR-08** | 跨链路医疗安全分诊与防注入 | 将确定性 `SafetyTriageGate` 下沉为覆盖建档、改档与日级反馈的公共闸门；结合“原文确定性高危词预检 + 前端显式 `parq_confirmed` 确认 + 受控枚举检测”三道防线，隔离不可信输入并声明非医疗免责边界 | 放弃仅靠 Prompt 软提示，也放弃仅依赖上游 LLM 提取结果做判断（防止 Prompt 注入把高危项抹空绕过下游确定性节点）。 |
 | **ADR-09** | 分布式可靠性、解耦执行与 SSOT | PostgreSQL 业务表为唯一事实来源（SSOT），Checkpointer 仅存会话态（24h TTL）；入口强制幂等键；日历写入强制 `plan_version` 乐观锁；图执行与 SSE 订阅解耦，定时与异步任务基于 PG `FOR UPDATE SKIP LOCKED` 队列；重试耗尽路由至 `SafeFallbackNode` | 放弃依赖 FastAPI `BackgroundTasks`（重启丢任务）、放弃在 SSE 生成器内直接驱动图执行（客户端断流会取消后台编排）。 |
 | **ADR-10** | 受控词表与 DTO 隔离 | 器材、伤病、肌群、医疗红线与**饮食过敏原/忌口**均采用受控词表（Controlled Vocabulary）；严格拆分 `Draft DTO`（供 `with_structured_output`）与 `Domain DTO`（含确定性回填与汇总字段） | 放弃自由文本做硬过滤（中英文/同义词失配），防止过敏原泄露与模型污染回填字段。 |
-| **ADR-11** | SSE 断线恢复与显式 Mock 切面 | 统一 SSE 事件信封 + `GET /threads/{thread_id}/state` 快照恢复；仅当显式 `mock_mode=True` 或 `X-Sandbox-Mode: true` 时在 `llm.py` 注入 `FakeStructuredChatModel`，严禁因缺 Key 静默降级到 Mock | 放弃路由层静态 JSON Mock，也禁止线上配错 Key 时静默返回假数据掩盖故障。 |
-| **ADR-12** | 认证鉴权、防越权与主动防骚扰 | API 层采用 HMAC Bearer 鉴权 + 防 IDOR；飞书长连接绑定 `owner_open_id`；主动心跳内置 **Quiet Hours（本地 22:30–07:30 免打扰）+ 每日主动上限（≤3 条）+ 24h 同类冷却期**；保留显式沙盒模式供 0 成本测试 | 放弃无约束主动推送（沦为骚扰闹钟）与无鉴权裸接口。 |
+| **ADR-11** | SSE 断线恢复与显式 Mock 切面 **【已废弃（v3.0 改为自部署，不提供模拟演示）】** | 统一 SSE 事件信封 + `GET /threads/{thread_id}/state` 快照恢复；仅当显式 `mock_mode=True` 或 `X-Sandbox-Mode: true` 时在 `llm.py` 注入 `FakeStructuredChatModel`，严禁因缺 Key 静默降级到 Mock | 放弃路由层静态 JSON Mock，也禁止线上配错 Key 时静默返回假数据掩盖故障。 |
+| **ADR-12** | 认证鉴权、防越权与主动防骚扰 | API 层采用 HMAC Bearer 鉴权 + 防 IDOR；飞书长连接绑定 `owner_open_id`；主动心跳内置 **Quiet Hours（本地 22:30–07:30 免打扰）+ 每日主动上限（≤3 条）+ 24h 同类冷却期**；保留显式沙盒模式供 0 成本测试（沙盒部分**【已废弃（v3.0 改为自部署，不提供模拟演示）】**） | 放弃无约束主动推送（沦为骚扰闹钟）与无鉴权裸接口。 |
 | **ADR-13** | 飞书 3 秒响应铁律与个人长期记忆 | 飞书长连接/回调收到事件或卡片点击后 **50ms 内秒回 ACK + “处理中”占位卡片**，耗时编排丢入后台 `asyncio.Task` 完成后调飞书 API 原地更新卡片；新增轻量 `coach_memories` 表沉淀个人长期偏好 | 放弃同步阻塞回调（超 3 秒触发飞书红字报错与重试风暴）。 |
 
 ---
@@ -245,11 +247,11 @@
   - 饮食确认：`diet_confirm:{user_id}:{client_request_id}`。
 - **并发写保护**：所有计划写操作强制 `UPDATE active_plans SET ..., plan_version = plan_version + 1 WHERE id = :id AND user_id = :uid AND plan_version = :ver`，影响行数为 0 时自动重试或返回 `409 Conflict`（错误码 `1009 PLAN_VERSION_CONFLICT`）。
 
-### 7.2 鉴权、沙盒隔离、时区与 BYOK 安全红线
+### 7.2 鉴权、时区与 BYOK 安全红线
 - **认证鉴权与防 IDOR**：
   - 正式用户接口统一校验 JWT/Session；所有访问 `thread_id`、`plan_id`、日志的接口必须在服务端强制绑定校验 `owner_user_id == current_user.id`，严禁信任前端传入的裸 `user_id`（违者返回 `1003 FORBIDDEN_RESOURCE`）。
   - 穿戴设备 Webhook 使用独立长期 `Webhook Token`（库内仅存 SHA-256 哈希，支持一键重置吊销），最小权限仅限写入当前用户的 `biometric_logs`。
-- **官网匿名 Mock 沙盒隔离**：
+- **官网匿名 Mock 沙盒隔离** **【已废弃（v3.0 改为自部署，不提供模拟演示）】**：
   - 匿名沙盒访问分配带签名的临时 `sandbox_session_id`（前缀 `sbx_`），仅允许命中 `FakeStructuredChatModel` 切面；按 IP 施加严格限流，其 Checkpointer 与临时业务数据设 **1 小时 TTL** 定期清扫，防止匿名流量写爆生产表。
 - **统一本地日切点**：内部时间戳一律 UTC (`TIMESTAMPTZ`)，所有业务日边界（今日课表、剩余预算、连续漏打卡）按 `UserProfile.timezone` 换算为 `local_date (YYYY-MM-DD)`。
 - **BYOK 安全、SSRF 防护与隐私最小化**：
@@ -278,8 +280,8 @@
   }
   ```
 
-### 7.4 Mock 沙盒正确切面与可观测性
-- **显式 Mock 切面（对应 ADR-11）**：仅当 `settings.mock_mode=True` 或合法沙盒请求显式携带 `X-Sandbox-Mode: true` 时，在 `app/core/llm.py` 返回确定性 **`FakeStructuredChatModel`**（内嵌“首轮故意违规 → Validator 拦截定向重跑 → 二轮自愈”演示剧本）。生产环境缺 Key 必须明确抛出 `2001 LLM_NOT_CONFIGURED`，严禁静默降级至 Mock。
+### 7.4 可观测性（Mock 切面部分已废弃）
+- **显式 Mock 切面（对应 ADR-11）** **【已废弃（v3.0 改为自部署，不提供模拟演示）】**：仅当 `settings.mock_mode=True` 或合法沙盒请求显式携带 `X-Sandbox-Mode: true` 时，在 `app/core/llm.py` 返回确定性 **`FakeStructuredChatModel`**（内嵌“首轮故意违规 → Validator 拦截定向重跑 → 二轮自愈”演示剧本）。生产环境缺 Key 必须明确抛出 `2001 LLM_NOT_CONFIGURED`，严禁静默降级至 Mock。
 - **可观测性与核心 SLO 指标**：集成开源 **Langfuse**（强制脱敏认证 Header、API Key 与 PII）与结构化日志，重点监控：各节点 P95 延迟、Validator 一次通过率、定向重试触发原因分布、SafeFallback 触发率、LLM 429/Timeout/解析失败率。
 
 ---

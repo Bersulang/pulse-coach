@@ -62,13 +62,12 @@ async def run_daily_adapt_service(
     session: AsyncSession,
     *,
     user_id: str,
-    is_sandbox: bool,
     bio: BiometricInput,
     override_source: str = "readiness_auto",
     commit: bool = True,
 ) -> DailyAdaptResult:
     """统一日级体征自适配服务：安全前置 → 准备度评估 → 体征入库 → 按日覆盖落库（不改周模板）。"""
-    await ensure_user(session, user_id, is_sandbox=is_sandbox)
+    await ensure_user(session, user_id)
     profile = await get_user_profile(session, user_id)
     active_plan = await get_active_plan(session, user_id)
 

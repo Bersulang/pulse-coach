@@ -36,7 +36,6 @@ from app.schemas.telemetry import BiometricInput, MemoryCategory, OverrideMode, 
 
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _USER_THREAD_TTL = timedelta(hours=24)
-_SANDBOX_TTL = timedelta(hours=1)
 logger = logging.getLogger(__name__)
 
 
@@ -72,14 +71,9 @@ def _should_enqueue_docs(user_id: str) -> bool:
     )
 
 
-async def ensure_user(session: AsyncSession, user_id: str, *, is_sandbox: bool) -> None:
-    """幂等确保 users 主记录存在；匿名沙盒用户自动打上 1 小时过期 TTL。"""
-    expires_at = datetime.now(UTC) + _SANDBOX_TTL if is_sandbox else None
-    stmt = (
-        pg_insert(User)
-        .values(id=user_id, is_sandbox=is_sandbox, expires_at=expires_at)
-        .on_conflict_do_nothing(index_elements=[User.id])
-    )
+async def ensure_user(session: AsyncSession, user_id: str) -> None:
+    """幂等确保 users 主记录存在。"""
+    stmt = pg_insert(User).values(id=user_id).on_conflict_do_nothing(index_elements=[User.id])
     await session.execute(stmt)
 
 
@@ -124,21 +118,19 @@ async def get_or_create_thread_run(
     *,
     thread_id: str,
     owner_user_id: str,
-    is_sandbox: bool,
 ) -> ThreadRun:
-    """查询已有会话或创建新会话（正式 24h TTL / 沙盒 1h TTL）。"""
+    """查询已有会话或创建新会话（默认 24h 会话 TTL）。"""
     existing = await session.get(ThreadRun, thread_id)
     if existing is not None:
         return existing
 
-    await ensure_user(session, owner_user_id, is_sandbox=is_sandbox)
-    ttl = _SANDBOX_TTL if is_sandbox else _USER_THREAD_TTL
+    await ensure_user(session, owner_user_id)
     run = ThreadRun(
         thread_id=thread_id,
         owner_user_id=owner_user_id,
         status="running",
         plan_version=0,
-        expires_at=datetime.now(UTC) + ttl,
+        expires_at=datetime.now(UTC) + _USER_THREAD_TTL,
     )
     session.add(run)
     await session.flush()
@@ -454,11 +446,9 @@ async def get_daily_diet_logs(
 async def rotate_webhook_token(
     session: AsyncSession,
     user_id: str,
-    *,
-    is_sandbox: bool = False,
 ) -> str:
     """轮换用户独立 Webhook 令牌（库内仅存 SHA-256 哈希，明文仅本次返回）。"""
-    await ensure_user(session, user_id, is_sandbox=is_sandbox)
+    await ensure_user(session, user_id)
     raw_token = f"wh_{secrets.token_urlsafe(24)}"
     token_hash = hash_webhook_token(raw_token)
     await session.execute(
@@ -1069,17 +1059,9 @@ async def list_coach_memories_ranked(
     return list(result.scalars().all())
 
 
-async def list_active_non_sandbox_users(session: AsyncSession) -> list[User]:
-    """列出全部未过期的正式（非沙盒）用户，供主动式心跳批量扫描。"""
-    now = datetime.now(UTC)
-    stmt = (
-        select(User)
-        .where(
-            User.is_sandbox.is_(False),
-            or_(User.expires_at.is_(None), User.expires_at > now),
-        )
-        .order_by(User.created_at.asc())
-    )
+async def list_active_users(session: AsyncSession) -> list[User]:
+    """列出全部已注册用户，供主动式心跳批量扫描。"""
+    stmt = select(User).order_by(User.created_at.asc())
     result = await session.execute(stmt)
     return list(result.scalars().all())
 

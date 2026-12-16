@@ -142,7 +142,6 @@ async def _seed_user_plan(
     tz: str = "Asia/Shanghai",
     weekdays: tuple[int, ...] = (1, 3, 5),
     sets: int = 4,
-    is_sandbox: bool = False,
 ) -> str:
     profile = _sample_profile(tz=tz)
     policy, _ = build_goal_policy(profile)
@@ -157,7 +156,7 @@ async def _seed_user_plan(
     )
     plan_id = f"pln_{uuid4().hex[:12]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=is_sandbox)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -307,11 +306,10 @@ class _FakePinClient:
 
 
 class _FakeFeishuAdapter(FeishuChannelAdapter):
-    def __init__(self, *, owner_open_id: str = "", is_sandbox: bool = False) -> None:
+    def __init__(self, *, owner_open_id: str = "") -> None:
         self.app_id = "cli_m3a_fake"
         self._app_secret = "secret_m3a_fake"
         self.owner_open_id = owner_open_id
-        self.is_sandbox = is_sandbox
         self.sent_cards: list[tuple[str, str, CoachCard]] = []
         self.updated_cards: list[tuple[str, CoachCard]] = []
         self._seq = 0
@@ -365,7 +363,6 @@ async def test_m3a_template_isolation_no_compounding_and_projections(
             res1 = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="apple_watch",
                     local_date=mon1,
@@ -436,7 +433,7 @@ async def test_m3a_template_isolation_no_compounding_and_projections(
         assert "训练日1" in pin_client.sent_cards[0][2].markdown_body
 
         monkeypatch.setattr("app.channels.feishu.resolve_local_date", lambda tz, ov=None: mon1)
-        menu_adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+        menu_adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         today_card = await menu_adapter.handle_bot_menu_async(open_id, "menu_today_plan")
         assert today_card is not None
         assert "3 组" in today_card.markdown_body
@@ -447,7 +444,6 @@ async def test_m3a_template_isolation_no_compounding_and_projections(
             res2 = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="apple_watch",
                     local_date=mon2,
@@ -480,7 +476,7 @@ async def test_m3a_readiness_buttons_yellow_red_rechoose_completed_and_outbox(
     monkeypatch.setattr(settings, "feishu_calendar_enabled", True)
     monkeypatch.setattr(settings, "feishu_pin_enabled", True)
 
-    adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+    adapter = _FakeFeishuAdapter(owner_open_id=open_id)
     msg_ids = [f"om_rbtn_{i}_{suffix}" for i in range(1, 5)]
     idem_keys = [f"feishu_card_action:{m}" for m in msg_ids]
 
@@ -736,7 +732,7 @@ async def test_m3a_morning_checkin_parser_submit_safety_and_triggers() -> None:
             assert cap_evt.reason == "daily_cap_reached"
 
         # C. 提交晨间表单 -> 落库体征 + 产出准备度卡 -> 在同一张已 Patch 卡片上再点按钮成功
-        adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+        adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         res_card = await adapter.handle_card_action_async(
             open_id=open_id,
             open_message_id=card_submit_id,
@@ -890,7 +886,7 @@ async def test_m3a_evening_card_merge_skip_empty_done_skipped_and_idempotency() 
             assert "form" in tags and "button" in tags  # 表单「练完了」+ 独立按钮「今天没练」
 
         # 3. 点击「练完了」写入 completed + rpe_score=8，重复点击幂等
-        adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+        adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         done_card = await adapter.handle_card_action_async(
             open_id=open_id,
             open_message_id=done_msg_id,
@@ -1090,7 +1086,6 @@ async def test_m3a_rework_red_zone_rejects_old_yellow_card_keep_plan() -> None:
             y_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="manual_checkin",
                     local_date=mon,
@@ -1106,7 +1101,6 @@ async def test_m3a_rework_red_zone_rejects_old_yellow_card_keep_plan() -> None:
             r_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="nlp_inferred",
                     local_date=mon,
@@ -1120,7 +1114,7 @@ async def test_m3a_rework_red_zone_rejects_old_yellow_card_keep_plan() -> None:
             assert r_res.plan_adjusted is True
 
         # 3. 用户点击早上那张旧黄灯卡片的「照常练」-> 服务端拒绝，卡片换为红灯提示 + 双按钮
-        adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+        adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         rejected_card = await adapter.handle_card_action_async(
             open_id=open_id,
             open_message_id=old_yellow_card_id,
@@ -1161,7 +1155,6 @@ async def test_m3a_rework_red_zone_rejects_old_yellow_card_keep_plan() -> None:
             blk_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="manual_checkin",
                     local_date=wed,
@@ -1205,7 +1198,6 @@ async def test_m3a_rework_green_reeval_undoes_auto_deload_and_respects_user_butt
             y_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="manual_checkin",
                     local_date=mon,
@@ -1228,7 +1220,6 @@ async def test_m3a_rework_green_reeval_undoes_auto_deload_and_respects_user_butt
             g_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="manual_checkin",
                     local_date=mon,
@@ -1267,7 +1258,7 @@ async def test_m3a_rework_green_reeval_undoes_auto_deload_and_respects_user_butt
             assert "calendar_sync_plan" in job_types
 
         # Case B: 手动按钮选择降载（readiness_button）-> 转绿后保持 3 组且文案说明保留选择
-        adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+        adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         btn_card = await adapter.handle_card_action_async(
             open_id=open_id,
             open_message_id=btn_msg_id,
@@ -1280,7 +1271,6 @@ async def test_m3a_rework_green_reeval_undoes_auto_deload_and_respects_user_butt
             g_keep_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="manual_checkin",
                     local_date=wed,
@@ -1398,7 +1388,6 @@ async def test_m3a_rework2_chat_safety_block_rejects_all_buttons_and_suppresses_
             y_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="manual_checkin",
                     local_date=mon,
@@ -1416,7 +1405,6 @@ async def test_m3a_rework2_chat_safety_block_rejects_all_buttons_and_suppresses_
                 session,
                 user_id=user_id,
                 text="我今天突然胸口疼、头晕喘不上气",
-                is_sandbox=False,
             )
             assert chat_reply.intent == "safety_blocked"
 
@@ -1428,7 +1416,7 @@ async def test_m3a_rework2_chat_safety_block_rejects_all_buttons_and_suppresses_
             assert marker is not None
 
         # 3. 熔断日点击旧黄灯卡片的全部三个准备度按钮 -> 全部拒绝，红色安全卡且无训练按钮
-        adapter = _FakeFeishuAdapter(owner_open_id=open_id, is_sandbox=False)
+        adapter = _FakeFeishuAdapter(owner_open_id=open_id)
         for idx, action_id in enumerate(
             ("readiness_keep_plan", "readiness_accept_deload", "readiness_active_recovery")
         ):
@@ -1524,7 +1512,6 @@ async def test_m3a_rework2_chat_safety_block_rejects_all_buttons_and_suppresses_
             red_res = await run_daily_adapt_service(
                 session,
                 user_id=user_id,
-                is_sandbox=False,
                 bio=BiometricInput(
                     source="nlp_inferred",
                     local_date=wed,

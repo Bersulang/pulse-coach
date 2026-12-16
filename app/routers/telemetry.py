@@ -73,14 +73,12 @@ async def _run_daily_adapt_pipeline(
     session: AsyncSession,
     *,
     user_id: str,
-    is_sandbox: bool,
     bio: BiometricInput,
 ) -> DailyAdaptResult:
     """公共日级体征处理管线：委托统一 run_daily_adapt_service，仅写当日覆盖不污染周模板。"""
     return await run_daily_adapt_service(
         session,
         user_id=user_id,
-        is_sandbox=is_sandbox,
         bio=bio,
         override_source="readiness_auto",
     )
@@ -95,7 +93,6 @@ async def rotate_user_webhook_token(
     token = await rotate_webhook_token(
         session,
         principal.user_id,
-        is_sandbox=principal.is_sandbox,
     )
     await session.commit()
     return WebhookTokenResponse(
@@ -118,7 +115,6 @@ async def push_biometrics_webhook(
     return await _run_daily_adapt_pipeline(
         session,
         user_id=user.id,
-        is_sandbox=user.is_sandbox,
         bio=body,
     )
 
@@ -129,11 +125,10 @@ async def run_daily_adapt(
     principal: Annotated[RequestPrincipal, Depends(resolve_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DailyAdaptResult:
-    """手动打卡 / Mock 面板触发的日级恢复评估与动态调课接口。"""
+    """手动打卡触发的日级恢复评估与动态调课接口。"""
     return await _run_daily_adapt_pipeline(
         session,
         user_id=principal.user_id,
-        is_sandbox=principal.is_sandbox,
         bio=body,
     )
 
@@ -145,7 +140,7 @@ async def checkin_workout(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> WorkoutCheckInResponse:
     """训练打卡入库接口（同用户、同计划、同日幂等防重回放）。"""
-    await ensure_user(session, principal.user_id, is_sandbox=principal.is_sandbox)
+    await ensure_user(session, principal.user_id)
     profile = await get_user_profile(session, principal.user_id)
     tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
     local_date = resolve_local_date(tz_name, body.local_date)
@@ -221,7 +216,6 @@ async def send_chat_message(
         session,
         user_id=principal.user_id,
         text=body.text,
-        is_sandbox=principal.is_sandbox,
         byok=byok,
     )
 

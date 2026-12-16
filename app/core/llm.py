@@ -7,7 +7,6 @@ from pydantic import SecretStr
 
 from app.common.exceptions import AppException, ErrorCode
 from app.core.config import settings
-from app.core.mock_llm import FakeStructuredChatModel
 
 
 def _unwrap_secret(value: SecretStr | None) -> str:
@@ -35,22 +34,40 @@ def _resolve_byok(
     return key, url, mdl
 
 
+def _create_chat_model(
+    *,
+    task_type: Literal["text", "vision"],
+    api_key: str,
+    base_url: str,
+    model: str,
+    temperature: float,
+) -> BaseChatModel:
+    """构造真实的 OpenAI 兼容 ChatOpenAI 实例（校验通过后调用）。"""
+    _ = task_type
+    return ChatOpenAI(
+        api_key=SecretStr(api_key),
+        base_url=base_url,
+        model=model,
+        temperature=temperature,
+        timeout=30.0,
+        max_retries=2,
+        http_client=httpx.Client(follow_redirects=False, timeout=30.0),
+        http_async_client=httpx.AsyncClient(follow_redirects=False, timeout=30.0),
+    )
+
+
 def get_llm(
     task_type: Literal["text", "vision"] = "text",
     temperature: float = 0.2,
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
-    use_mock: bool = False,
 ) -> BaseChatModel:
     """统一模型工厂。
 
-    优先级：显式 Mock 切面 > BYOK 入参 > VLM 配置(仅 vision) > 主模型默认配置。
-    安全铁律（ADR-11）：缺 Key 时严禁静默降级至 Mock，必须抛出 LLM_NOT_CONFIGURED。
+    优先级：BYOK 入参 > VLM 配置(仅 vision) > 主模型默认配置。
+    安全铁律：缺 Key 时绝不静默降级，必须抛出 LLM_NOT_CONFIGURED。
     """
-    if use_mock or settings.mock_mode:
-        return FakeStructuredChatModel()
-
     byok = _resolve_byok(api_key, base_url, model)
     if byok is not None:
         resolved_key, resolved_url, resolved_model = byok
@@ -65,13 +82,10 @@ def get_llm(
     if not resolved_key:
         raise AppException(ErrorCode.LLM_NOT_CONFIGURED)
 
-    return ChatOpenAI(
-        api_key=SecretStr(resolved_key),
+    return _create_chat_model(
+        task_type=task_type,
+        api_key=resolved_key,
         base_url=resolved_url,
         model=resolved_model,
         temperature=temperature,
-        timeout=30.0,
-        max_retries=2,
-        http_client=httpx.Client(follow_redirects=False, timeout=30.0),
-        http_async_client=httpx.AsyncClient(follow_redirects=False, timeout=30.0),
     )

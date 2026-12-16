@@ -151,7 +151,7 @@ async def _seed_user_and_plan(
     plan_id = f"pln_{uuid4().hex[:12]}"
     created_at = datetime.now(UTC) - timedelta(days=created_days_ago)
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=False)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(

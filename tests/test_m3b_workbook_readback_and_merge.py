@@ -134,7 +134,7 @@ async def _seed_user_plan(
     )
     plan_id = f"pln_{uuid4().hex[:12]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=False)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -236,7 +236,6 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
         self.app_id = "cli_m3b_fake"
         self._app_secret = "secret_m3b_fake"
         self.owner_open_id = owner_open_id
-        self.is_sandbox = False
         self._workbook_projector = workbook_projector
         self.sent_cards: list[tuple[str, str, CoachCard]] = []
         self.updated_cards: list[tuple[str, CoachCard]] = []

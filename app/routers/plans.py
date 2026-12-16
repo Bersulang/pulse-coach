@@ -243,7 +243,6 @@ async def generate_plan_stream(
         session,
         thread_id=thread_id,
         owner_user_id=principal.user_id,
-        is_sandbox=principal.is_sandbox,
     )
     assert_resource_owner(run_row.owner_user_id, principal)
     await update_thread_run_status(session, thread_id, "running")
@@ -272,7 +271,6 @@ async def generate_plan_stream(
     graph = _get_graph(request)
     graph_config = build_plan_graph_config(
         thread_id,
-        is_sandbox=principal.is_sandbox,
         byok=byok,
     )
 
@@ -389,7 +387,6 @@ async def approve_plan(
         graph,
         thread_id=thread_id,
         user_id=principal.user_id,
-        is_sandbox=principal.is_sandbox,
         expected_version=body.expected_version,
         approved=body.approved,
         feedback=body.feedback,

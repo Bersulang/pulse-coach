@@ -27,14 +27,11 @@ _rebalance_graph = build_vision_diet_rebalance_graph()
 
 def build_rebalance_config(
     *,
-    is_sandbox: bool,
     byok: ByokCredentials | None = None,
 ) -> dict[str, Any]:
-    """构建动态再平衡子图 RunnableConfig（沙盒强制 Mock，BYOK 密钥仅内存透传）。"""
-    configurable: dict[str, Any] = {
-        "use_mock": is_sandbox,
-    }
-    if not is_sandbox and byok is not None and byok.api_key is not None:
+    """构建动态再平衡子图 RunnableConfig（BYOK 密钥仅内存透传）。"""
+    configurable: dict[str, Any] = {}
+    if byok is not None and byok.api_key is not None:
         configurable["byok_api_key"] = byok.api_key.get_secret_value()
         configurable["byok_base_url"] = byok.base_url
         configurable["byok_model"] = byok.model
@@ -45,7 +42,6 @@ async def confirm_meal_service(
     session: AsyncSession,
     *,
     user_id: str,
-    is_sandbox: bool,
     request: MealConfirmRequest,
     byok: ByokCredentials | None = None,
 ) -> MealConfirmResponse:
@@ -61,7 +57,7 @@ async def confirm_meal_service(
         )
 
     items, total_kcal, total_pro, total_carbs, total_fat = recompute_confirmed_items(request.items)
-    await ensure_user(session, user_id, is_sandbox=is_sandbox)
+    await ensure_user(session, user_id)
     profile = await get_user_profile(session, user_id)
     active_plan = await get_active_plan(session, user_id)
 
@@ -107,7 +103,7 @@ async def confirm_meal_service(
             "budget": budget,
             "remaining_meal_types": remaining_meals,
         },
-        config=build_rebalance_config(is_sandbox=is_sandbox, byok=byok),
+        config=build_rebalance_config(byok=byok),
     )
     rebalance = graph_out["rebalance"]
 

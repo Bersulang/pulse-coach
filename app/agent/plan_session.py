@@ -73,15 +73,13 @@ class PlanApproveResult(BaseModel):
 def build_plan_graph_config(
     thread_id: str,
     *,
-    is_sandbox: bool,
     byok: ByokCredentials | None = None,
 ) -> dict[str, Any]:
-    """构建主规划图 RunnableConfig（沙盒强制 Mock，BYOK 密钥仅内存透传）。"""
+    """构建主规划图 RunnableConfig（BYOK 密钥仅内存透传，不写入 Checkpointer 状态）。"""
     configurable: dict[str, Any] = {
         "thread_id": thread_id,
-        "use_mock": is_sandbox,
     }
-    if not is_sandbox and byok is not None and byok.api_key is not None:
+    if byok is not None and byok.api_key is not None:
         configurable["byok_api_key"] = byok.api_key.get_secret_value()
         configurable["byok_base_url"] = byok.base_url
         configurable["byok_model"] = byok.model
@@ -181,7 +179,6 @@ async def approve_plan_session(
     *,
     thread_id: str,
     user_id: str,
-    is_sandbox: bool,
     expected_version: int,
     approved: bool,
     feedback: str = "",
@@ -197,7 +194,7 @@ async def approve_plan_session(
             f"版本冲突：期望 {expected_version}，当前 {run_row.plan_version}",
         )
 
-    cfg = {"configurable": {"thread_id": thread_id, "use_mock": is_sandbox}}
+    cfg = {"configurable": {"thread_id": thread_id}}
     snapshot = await graph.aget_state(cfg)
     if not snapshot.next or "hitl_approval" not in snapshot.next:
         raise AppException(ErrorCode.VALIDATION_ERROR, "当前会话不处于待审批挂起状态")

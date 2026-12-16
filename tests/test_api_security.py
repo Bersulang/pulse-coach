@@ -8,6 +8,7 @@ from app.common.security import hash_webhook_token, issue_access_token, verify_w
 from app.core.database import AsyncSessionLocal
 from app.core.models import User
 from app.routers.plans import _live_streams
+from tests.conftest import bearer_headers
 
 
 async def test_auth_ssrf_and_byok_guardrails(api_client: httpx.AsyncClient) -> None:
@@ -63,16 +64,16 @@ async def test_pg_persistence_restart_recovery_anti_idor_and_optimistic_lock(
     api_client: httpx.AsyncClient,
 ) -> None:
     session_key = f"it_{uuid4().hex[:8]}"
-    owner_uid = f"sbx_{session_key}"
-    sbx_owner = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": session_key}
-    sbx_other = {"X-Sandbox-Mode": "true", "X-Sandbox-Session": f"other_{uuid4().hex[:6]}"}
+    owner_uid = f"usr_{session_key}"
+    usr_owner = bearer_headers(f"usr_{session_key}")
+    usr_other = bearer_headers(f"usr_other_{uuid4().hex[:6]}")
 
     try:
         # 1. 发起沙盒 SSE 编排流（真实写入 Postgres Checkpointer 与 thread_runs 表）
         resp = await api_client.post(
             "/api/v1/plans/generate",
             json={"message": "男28岁，膝盖痛，家里有哑铃，想减脂，确认无高危病史"},
-            headers=sbx_owner,
+            headers=usr_owner,
         )
         assert resp.status_code == 200
         thread_id = resp.headers["x-thread-id"]
@@ -91,13 +92,13 @@ async def test_pg_persistence_restart_recovery_anti_idor_and_optimistic_lock(
 
         # 3. 防 IDOR：其他会话禁止访问该 thread 快照（403 / 1003）
         forbidden = await api_client.get(
-            f"/api/v1/agent/threads/{thread_id}/state", headers=sbx_other
+            f"/api/v1/agent/threads/{thread_id}/state", headers=usr_other
         )
         assert forbidden.status_code == 403
         assert forbidden.json()["code"] == 1003
 
         # 4. 本人从 PostgreSQL 恢复挂起快照
-        snap = await api_client.get(f"/api/v1/agent/threads/{thread_id}/state", headers=sbx_owner)
+        snap = await api_client.get(f"/api/v1/agent/threads/{thread_id}/state", headers=usr_owner)
         assert snap.status_code == 200
         data = snap.json()
         assert data["status"] == "awaiting_approval"
@@ -108,7 +109,7 @@ async def test_pg_persistence_restart_recovery_anti_idor_and_optimistic_lock(
         conflict = await api_client.post(
             f"/api/v1/agent/threads/{thread_id}/approve",
             json={"approved": True, "expected_version": 99},
-            headers=sbx_owner,
+            headers=usr_owner,
         )
         assert conflict.status_code == 409
         assert conflict.json()["code"] == 1009
@@ -117,7 +118,7 @@ async def test_pg_persistence_restart_recovery_anti_idor_and_optimistic_lock(
         approved = await api_client.post(
             f"/api/v1/agent/threads/{thread_id}/approve",
             json={"approved": True, "expected_version": 0},
-            headers=sbx_owner,
+            headers=usr_owner,
         )
         assert approved.status_code == 200
         approved_data = approved.json()
@@ -126,7 +127,7 @@ async def test_pg_persistence_restart_recovery_anti_idor_and_optimistic_lock(
         assert approved_data["plan_id"].startswith("pln_")
 
         # 7. 直接读取 PostgreSQL SSOT 生效计划接口（日历工作台数据源）
-        active = await api_client.get("/api/v1/plans/active", headers=sbx_owner)
+        active = await api_client.get("/api/v1/plans/active", headers=usr_owner)
         assert active.status_code == 200
         active_data = active.json()
         assert active_data["plan_id"] == approved_data["plan_id"]

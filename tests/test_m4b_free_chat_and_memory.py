@@ -22,7 +22,6 @@ from app.core.free_chat import (
     run_free_chat_turn,
     sanitize_chat_links,
 )
-from app.core.mock_llm import FakeStructuredChatModel
 from app.core.models import (
     ActivePlan,
     AsyncJob,
@@ -54,6 +53,7 @@ from app.schemas.fitness import (
 from app.tools.filtering import filter_exercises, filter_foods
 from app.tools.metabolism import build_goal_policy
 from app.tools.readiness import build_deload_day
+from tests.fakes.fake_llm import FakeStructuredChatModel, fake_llm_registry
 
 
 async def _cleanup_m4b_user(user_id: str, extra_idem_keys: list[str] | None = None) -> None:
@@ -152,7 +152,7 @@ async def _seed_user_plan(
     )
     plan_id = f"pln_{uuid4().hex[:12]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=True)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -178,7 +178,6 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
         self,
         *,
         owner_open_id: str = "",
-        is_sandbox: bool = True,
         chat_llm: Any = None,
         stream_throttle_seconds: float = 0.8,
     ) -> None:
@@ -186,9 +185,9 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
             app_id="cli_test",
             app_secret="sec_test",
             owner_open_id=owner_open_id,
-            is_sandbox=is_sandbox,
         )
-        self._chat_llm = chat_llm
+        if chat_llm is not None:
+            fake_llm_registry.use(chat_llm)
         self._stream_throttle_seconds = stream_throttle_seconds
         self.sent_cards: list[tuple[str, CoachCard, str]] = []
         self.updated_cards: list[tuple[str, CoachCard]] = []
@@ -223,13 +222,12 @@ async def test_m4b_routing_active_vs_no_plan_help_safety_and_allergy_memory() ->
 
         # 1. 有生效计划的用户发开放问题「深蹲膝盖内扣怎么办」-> 自由对话（不误入疲劳快路）
         spy_llm = FakeStructuredChatModel()
+        fake_llm_registry.use(spy_llm)
         async with AsyncSessionLocal() as session:
             reply_open = await handle_coach_message(
                 session,
                 user_id=active_uid,
                 text="深蹲膝盖内扣怎么办",
-                is_sandbox=True,
-                chat_llm=spy_llm,
             )
         assert reply_open.intent == "free_chat"
         assert "臀中肌" in reply_open.text
@@ -251,14 +249,13 @@ async def test_m4b_routing_active_vs_no_plan_help_safety_and_allergy_memory() ->
 
         # 3. 明确求助文本（「帮助」「怎么用」「功能」）-> 帮助文本，不调用模型
         spy_help = FakeStructuredChatModel()
+        fake_llm_registry.use(spy_help)
         for q in ("帮助", "怎么用", "有什么功能"):
             async with AsyncSessionLocal() as session:
                 help_reply = await handle_coach_message(
                     session,
                     user_id=active_uid,
                     text=q,
-                    is_sandbox=True,
-                    chat_llm=spy_help,
                 )
             assert help_reply.intent == "help"
             assert "Pulse-Coach 私人教练" in help_reply.text
@@ -266,13 +263,12 @@ async def test_m4b_routing_active_vs_no_plan_help_safety_and_allergy_memory() ->
 
         # 4. 高危安全文本 -> 医疗熔断，绝不调用模型
         spy_safety = FakeStructuredChatModel()
+        fake_llm_registry.use(spy_safety)
         async with AsyncSessionLocal() as session:
             safe_reply = await handle_coach_message(
                 session,
                 user_id=active_uid,
                 text="我突然胸痛喘不上气",
-                is_sandbox=True,
-                chat_llm=spy_safety,
             )
         assert safe_reply.intent == "safety_blocked"
         assert spy_safety.recorded_messages == []
@@ -283,7 +279,6 @@ async def test_m4b_routing_active_vs_no_plan_help_safety_and_allergy_memory() ->
                 session,
                 user_id=active_uid,
                 text="记住我对花生过敏",
-                is_sandbox=True,
             )
             prof_after = await get_user_profile(session, active_uid)
         assert mem_reply.intent == "memory_saved"
@@ -705,14 +700,10 @@ async def test_m4b_plan_generation_injects_categorized_memories_into_planners() 
     workout_spy = FakeStructuredChatModel(simulate_retry=False)
     diet_spy = FakeStructuredChatModel(simulate_retry=False)
 
-    w_out = await workout_planner_node(
-        state,
-        config={"configurable": {"llm_override": workout_spy}},
-    )
-    d_out = await dietitian_node(
-        state,
-        config={"configurable": {"llm_override": diet_spy}},
-    )
+    fake_llm_registry.use(workout_spy)
+    w_out = await workout_planner_node(state, config=None)
+    fake_llm_registry.use(diet_spy)
+    d_out = await dietitian_node(state, config=None)
 
     assert w_out["workout_draft"] is not None
     assert d_out["diet_draft"] is not None

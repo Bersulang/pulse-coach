@@ -7,7 +7,7 @@ import time
 from typing import Annotated
 from urllib.parse import urlparse
 
-from fastapi import Header, Request
+from fastapi import Header
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from app.common.exceptions import AppException, ErrorCode
@@ -39,7 +39,6 @@ class RequestPrincipal(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     user_id: str
-    is_sandbox: bool = False
 
 
 class ByokCredentials(BaseModel):
@@ -164,26 +163,15 @@ def verify_access_token(token: str) -> str:
 
 
 def resolve_principal(
-    request: Request,
     authorization: Annotated[str | None, Header()] = None,
-    x_sandbox_mode: Annotated[str | None, Header()] = None,
-    x_sandbox_session: Annotated[str | None, Header()] = None,
 ) -> RequestPrincipal:
-    """解析请求身份：支持正式 Bearer 鉴权与官网匿名沙盒隔离模式。"""
-    sandbox_requested = (x_sandbox_mode or "").strip().lower() == "true"
-    if sandbox_requested or (settings.mock_mode and not authorization):
-        raw_sid = (x_sandbox_session or "").strip()
-        if not raw_sid:
-            client_host = request.client.host if request.client else "local"
-            raw_sid = hashlib.sha256(client_host.encode("utf-8")).hexdigest()[:12]
-        return RequestPrincipal(user_id=f"sbx_{raw_sid}", is_sandbox=True)
-
+    """解析请求身份：所有 HTTP 接口一律要求有效的 Bearer 凭证。"""
     if not authorization or not authorization.startswith("Bearer "):
-        raise AppException(ErrorCode.UNAUTHORIZED, "请提供有效的 Bearer 凭证或开启沙盒模式")
+        raise AppException(ErrorCode.UNAUTHORIZED, "请提供有效的 Bearer 凭证")
 
     token = authorization.removeprefix("Bearer ").strip()
     user_id = verify_access_token(token)
-    return RequestPrincipal(user_id=user_id, is_sandbox=False)
+    return RequestPrincipal(user_id=user_id)
 
 
 def assert_resource_owner(owner_user_id: str, principal: RequestPrincipal) -> None:

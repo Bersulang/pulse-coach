@@ -49,15 +49,13 @@ def _build_llm(
     *,
     task_type: Literal["text", "vision"],
 ) -> BaseChatModel:
-    """按请求身份与 BYOK 凭证构建模型实例（匿名沙盒强制切 Mock，绝不消耗真实额度）。"""
-    if principal.is_sandbox:
-        return get_llm(task_type=task_type, use_mock=True)
+    """按 BYOK 凭证构建模型实例（未提供 BYOK 时使用服务端默认配置）。"""
+    _ = principal
     return get_llm(
         task_type=task_type,
         api_key=byok.api_key.get_secret_value() if byok.api_key is not None else None,
         base_url=byok.base_url,
         model=byok.model,
-        use_mock=False,
     )
 
 
@@ -107,7 +105,6 @@ async def confirm_meal(
     return await confirm_meal_service(
         session,
         user_id=principal.user_id,
-        is_sandbox=principal.is_sandbox,
         request=body,
         byok=byok,
     )

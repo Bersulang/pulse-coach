@@ -179,11 +179,8 @@ def parse_telemetry_command(text: str) -> BiometricInput | None:
 
 def _build_text_llm(
     *,
-    is_sandbox: bool,
     byok: ByokCredentials | None,
 ) -> BaseChatModel:
-    if is_sandbox:
-        return get_llm(task_type="text", use_mock=True)
     creds = byok or ByokCredentials()
     return get_llm(
         task_type="text",
@@ -195,18 +192,14 @@ def _build_text_llm(
 
 def _build_vlm(
     *,
-    is_sandbox: bool,
     byok: ByokCredentials | None,
 ) -> BaseChatModel:
-    if is_sandbox:
-        return get_llm(task_type="vision", use_mock=True)
     creds = byok or ByokCredentials()
     return get_llm(
         task_type="vision",
         api_key=creds.api_key.get_secret_value() if creds.api_key is not None else None,
         base_url=creds.base_url,
         model=creds.model,
-        use_mock=False,
     )
 
 
@@ -251,13 +244,11 @@ async def _run_daily_telemetry_flow(
     *,
     user_id: str,
     bio: BiometricInput,
-    is_sandbox: bool,
 ) -> CoachReply:
     """公共日级体征评估与按日覆盖落库流程（严禁改写周模板）。"""
     daily_res = await run_daily_adapt_service(
         session,
         user_id=user_id,
-        is_sandbox=is_sandbox,
         bio=bio,
         override_source="readiness_auto",
     )
@@ -280,11 +271,9 @@ async def handle_coach_message(
     user_id: str,
     text: str = "",
     image_bytes: bytes | None = None,
-    is_sandbox: bool = False,
     byok: ByokCredentials | None = None,
     on_stream_update: Callable[[str], Awaitable[None]] | None = None,
     stream_throttle_seconds: float = FREE_CHAT_DEFAULT_THROTTLE_SECONDS,
-    chat_llm: BaseChatModel | None = None,
 ) -> CoachReply:
     """统一单聊天窗口路由器：安全前置 → 体征指令 → 识图 → 预算/记忆/疲劳/粗记 → 自由对话 → 帮助。"""
     # Step 1 (0 Token): 永远优先执行医疗安全分诊闸门，并持久化当日熔断标记
@@ -320,7 +309,6 @@ async def handle_coach_message(
             session,
             user_id=user_id,
             bio=bio,
-            is_sandbox=is_sandbox,
         )
 
     # Step 3: 餐食照片 / 营养成分表多模态识图预览
@@ -329,7 +317,7 @@ async def handle_coach_message(
         profile = await get_user_profile(session, user_id)
         tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
         meal_type = _infer_meal_type(stripped, tz_name)
-        vlm = _build_vlm(is_sandbox=is_sandbox, byok=byok)
+        vlm = _build_vlm(byok=byok)
         preview = await analyze_meal_photo(image_bytes, mime_type, meal_type, vlm)
         summary_text = (
             f"已识别本餐约 {preview.total_calories:.0f} kcal"
@@ -379,7 +367,7 @@ async def handle_coach_message(
     # Step 4.2: 长期偏好记忆沉淀
     if any(kw in stripped for kw in _MEMORY_KEYWORDS):
         category = _classify_memory_category(stripped)
-        await ensure_user(session, user_id, is_sandbox=is_sandbox)
+        await ensure_user(session, user_id)
         mem = await add_coach_memory(
             session,
             user_id=user_id,
@@ -406,7 +394,6 @@ async def handle_coach_message(
             session,
             user_id=user_id,
             bio=bio,
-            is_sandbox=is_sandbox,
         )
 
     # Step 4.4: 自然语言粗记饮食（文本与语音转写共用，复用「确认入账 / 放弃」卡片链路）
@@ -414,7 +401,7 @@ async def handle_coach_message(
         profile = await get_user_profile(session, user_id)
         tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
         meal_type = _infer_meal_type(stripped, tz_name)
-        llm = _build_text_llm(is_sandbox=is_sandbox, byok=byok)
+        llm = _build_text_llm(byok=byok)
         preview = await estimate_rough_meal_text(stripped, meal_type, llm)
         summary_text = (
             f"已粗略估算本餐约 {preview.total_calories:.0f} kcal"
@@ -436,11 +423,7 @@ async def handle_coach_message(
     active_plan = await get_active_plan(session, user_id)
     if active_plan is not None:
         try:
-            llm = (
-                chat_llm
-                if chat_llm is not None
-                else _build_text_llm(is_sandbox=is_sandbox, byok=byok)
-            )
+            llm = _build_text_llm(byok=byok)
         except Exception:
             logger.exception("自由对话初始化模型失败: user_id=%s", user_id)
             return CoachReply(intent="free_chat", text=FREE_CHAT_ERROR_TEXT)
@@ -469,7 +452,6 @@ class CoachOrchestrator:
         user_id: str,
         text: str = "",
         image_bytes: bytes | None = None,
-        is_sandbox: bool = False,
         byok: ByokCredentials | None = None,
     ) -> CoachReply:
         return await handle_coach_message(
@@ -477,6 +459,5 @@ class CoachOrchestrator:
             user_id=user_id,
             text=text,
             image_bytes=image_bytes,
-            is_sandbox=is_sandbox,
             byok=byok,
         )

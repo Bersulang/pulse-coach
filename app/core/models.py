@@ -24,21 +24,12 @@ from app.core.database import Base
 
 
 class User(Base):
-    """用户主表：隔离正式用户与官网匿名沙盒，托管独立 Webhook Token 哈希。"""
+    """用户主表：托管用户主键与独立 Webhook Token 哈希。"""
 
     __tablename__ = "users"
-    __table_args__ = (
-        Index(
-            "idx_users_sandbox_expires", "expires_at", postgresql_where=text("is_sandbox = TRUE")
-        ),
-    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    is_sandbox: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("FALSE")
-    )
     webhook_token_hash: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -232,7 +223,7 @@ class BiometricLog(Base):
     __tablename__ = "biometric_logs"
     __table_args__ = (
         CheckConstraint(
-            "source IN ('apple_watch', 'mock_panel', 'manual_checkin', 'nlp_inferred')",
+            "source IN ('apple_watch', 'manual_checkin', 'nlp_inferred')",
             name="ck_biometric_logs_source",
         ),
         CheckConstraint("readiness_score BETWEEN 0 AND 100", name="ck_biometric_logs_readiness"),

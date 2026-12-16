@@ -243,7 +243,7 @@ async def _seed_user_plan(
     )
     plan_id = f"pln_m2b_{uuid4().hex[:10]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=True)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -437,7 +437,6 @@ async def test_m2b_pin_weekly_schedule_lifecycle_idempotency_and_no_daily_spam(
                 session,
                 thread_id=thread_id,
                 owner_user_id=user_id,
-                is_sandbox=True,
             )
             _ver, plan = await activate_approved_plan(
                 session,
@@ -613,7 +612,6 @@ async def test_m2b_capability_degradation_and_calendar_resync_recovery() -> None
                 self.app_id = "cli_resync"
                 self._app_secret = "sec_resync"
                 self.owner_open_id = open_id
-                self.is_sandbox = True
                 self.sent_cards: list[tuple[str, str, CoachCard]] = []
                 self.updated_cards: list[tuple[str, CoachCard]] = []
 
@@ -831,7 +829,6 @@ async def test_m2b_calendar_and_pin_feature_flags(monkeypatch: pytest.MonkeyPatc
                 session,
                 thread_id=thread_id,
                 owner_user_id=user_id,
-                is_sandbox=True,
             )
             await activate_approved_plan(
                 session,

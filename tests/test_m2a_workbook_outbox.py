@@ -321,7 +321,7 @@ async def _seed_feishu_user_and_plan(
     )
     plan_id = f"pln_m2a_{uuid4().hex[:10]}"
     async with AsyncSessionLocal() as session:
-        await ensure_user(session, user_id, is_sandbox=True)
+        await ensure_user(session, user_id)
         await upsert_user_profile(session, user_id, profile)
         session.add(
             ActivePlan(
@@ -375,7 +375,7 @@ async def test_m2a_outbox_same_transaction_rollback_dedupe_and_feature_flags(
 ) -> None:
     suffix = uuid4().hex[:8]
     feishu_uid = f"feishu_ou_tx_{suffix}"
-    web_uid = f"sbx_web_{suffix}"
+    web_uid = f"usr_web_{suffix}"
     monkeypatch.setattr(settings, "feishu_enable_ws", True)
     monkeypatch.setattr(settings, "feishu_workbook_enabled", True)
 
@@ -464,7 +464,7 @@ async def test_m2a_outbox_same_transaction_rollback_dedupe_and_feature_flags(
 
         # 3. 非飞书用户不入队
         async with AsyncSessionLocal() as session:
-            await ensure_user(session, web_uid, is_sandbox=True)
+            await ensure_user(session, web_uid)
             await upsert_biometric_log(
                 session,
                 user_id=web_uid,
@@ -1023,7 +1023,6 @@ async def test_m2a_menu_open_workbook_both_states_and_daily_scheduler() -> None:
             self.app_id = "cli_menu"
             self._app_secret = "sec_menu"
             self.owner_open_id = open_id
-            self.is_sandbox = True
             self.sent_cards: list[tuple[str, CoachCard]] = []
 
         async def send_card(self, target_id: str, card: CoachCard) -> str | None:
@@ -1327,7 +1326,7 @@ async def test_m2a_negative_utc_timezone_workout_fields_and_ready_card_retry() -
             meals=[],
         )
         async with AsyncSessionLocal() as session:
-            await ensure_user(session, user_id, is_sandbox=True)
+            await ensure_user(session, user_id)
             await upsert_user_profile(session, user_id, profile)
             session.add(
                 ActivePlan(

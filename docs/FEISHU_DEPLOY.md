@@ -14,7 +14,7 @@
 | **主动心跳 & 容器保活** | **GitHub Actions Cron（每 4 小时）** | 免费定时调用 `/api/v1/cron/heartbeat`，驱动早间/断联/周日复盘推送，同时防止 HF Space 48 小时休眠 |
 | **穿戴数据回传（Apple Health）** | **iPhone 快捷指令 → 飞书 `#telemetry`** | 走飞书国内官方接口直连，**无需翻墙或海外代理**（也可改用直连 HTTP Webhook） |
 
-> 💡 唯一可能产生少量按量费用的仅是你自备的 LLM / VLM API Key（如 DeepSeek 等，日常个人对话每月通常仅几元人民币；测试期也可开启 `MOCK_MODE=true` 零费用体验全链路）。
+> 💡 唯一可能产生少量按量费用的仅是你自备的 LLM / VLM API Key（如 DeepSeek 等，日常个人对话每月通常仅几元人民币）。本项目不提供模拟演示模式，运行必须配置真实的模型 Key。
 
 ---
 
@@ -88,7 +88,7 @@
 | `DATABASE_URL` | ✅ | Neon 控制台复制的 `postgresql://...?sslmode=require` |
 | `AUTH_SECRET_KEY` | ✅ | 任意 32 位以上随机字符串（如 `openssl rand -hex 32`） |
 | `CRON_SECRET` | ✅ | 任意 32 位以上随机字符串（与 Step 4 GitHub Actions 一致） |
-| `LLM_API_KEY` | ✅ | DeepSeek 或其他 OpenAI 兼容模型 API Key（若设 `MOCK_MODE=true` 可留空） |
+| `LLM_API_KEY` | ✅ | DeepSeek 或其他 OpenAI 兼容模型 API Key（必填） |
 | `LLM_BASE_URL` | 可选 | 默认 `https://api.deepseek.com/v1` |
 | `LLM_MODEL` | 可选 | 默认 `deepseek-flash` |
 | `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` | 可选 | 拍照记餐专用多模态模型（留空时自动复用主模型配置） |

@@ -638,7 +638,6 @@ class FeishuChannelAdapter:
         app_secret: str,
         *,
         owner_open_id: str = "",
-        is_sandbox: bool = False,
         plan_graph: Any | None = None,
         workbook_projector: Any | None = None,
         calendar_projector: Any | None = None,
@@ -648,7 +647,6 @@ class FeishuChannelAdapter:
         self.app_id = app_id
         self._app_secret = app_secret
         self.owner_open_id = owner_open_id
-        self.is_sandbox = is_sandbox
         self._plan_graph = plan_graph
         self._workbook_projector = workbook_projector
         self._calendar_projector = calendar_projector
@@ -921,13 +919,12 @@ class FeishuChannelAdapter:
             next_seq = int(draft_data.get("thread_seq", 0)) + 1
             thread_id = f"thr_feishu_{open_id}_{next_seq}"
 
-            await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+            await ensure_user(session, user_id)
             await upsert_user_profile(session, user_id, profile)
             await get_or_create_thread_run(
                 session,
                 thread_id=thread_id,
                 owner_user_id=user_id,
-                is_sandbox=self.is_sandbox,
             )
             await update_thread_run_status(session, thread_id, "running")
 
@@ -967,7 +964,7 @@ class FeishuChannelAdapter:
             "revision_feedback": revision_feedback,
             "coach_memories": memories_payload,
         }
-        graph_config = build_plan_graph_config(thread_id, is_sandbox=self.is_sandbox)
+        graph_config = build_plan_graph_config(thread_id)
         sink = _FeishuPlanProgressSink(
             self,
             open_id=open_id,
@@ -1246,7 +1243,6 @@ class FeishuChannelAdapter:
                     ),
                 )
 
-            chat_llm_override = getattr(self, "_chat_llm", None)
             throttle_secs = float(getattr(self, "_stream_throttle_seconds", 0.8))
             async with AsyncSessionLocal() as session:
                 reply = await handle_coach_message(
@@ -1254,10 +1250,8 @@ class FeishuChannelAdapter:
                     user_id=user_id,
                     text=text,
                     image_bytes=image_bytes,
-                    is_sandbox=self.is_sandbox,
                     on_stream_update=_on_stream_partial if placeholder_id else None,
                     stream_throttle_seconds=throttle_secs,
-                    chat_llm=chat_llm_override,
                 )
                 if reply.card_type == "readiness":
                     wb = await get_feishu_workbook(session, user_id)
@@ -1350,7 +1344,6 @@ class FeishuChannelAdapter:
                         self._get_plan_graph(),
                         thread_id=pending_thread_id,
                         user_id=user_id,
-                        is_sandbox=self.is_sandbox,
                         expected_version=run_row.plan_version,
                         approved=False,
                         feedback=text,
@@ -1542,7 +1535,7 @@ class FeishuChannelAdapter:
                 profile_data["parq_confirmed"] = True
                 profile = UserProfile.model_validate(profile_data)
 
-                await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+                await ensure_user(session, user_id)
                 await upsert_user_profile(session, user_id, profile)
 
                 if red_flags:
@@ -1623,7 +1616,6 @@ class FeishuChannelAdapter:
                     self._get_plan_graph(),
                     thread_id=thread_id,
                     user_id=user_id,
-                    is_sandbox=self.is_sandbox,
                     expected_version=run_row.plan_version,
                     approved=True,
                 )
@@ -1822,7 +1814,6 @@ class FeishuChannelAdapter:
                 result = await confirm_meal_service(
                     session,
                     user_id=user_id,
-                    is_sandbox=self.is_sandbox,
                     request=confirm_req,
                 )
                 await save_idempotent_response(
@@ -2077,7 +2068,6 @@ class FeishuChannelAdapter:
                 daily_res = await run_daily_adapt_service(
                     session,
                     user_id=user_id,
-                    is_sandbox=self.is_sandbox,
                     bio=bio,
                     override_source="morning_checkin",
                     commit=False,
@@ -2271,7 +2261,7 @@ class FeishuChannelAdapter:
                     await session.commit()
                     return None
 
-                await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+                await ensure_user(session, user_id)
                 active_plan = await get_active_plan(session, user_id)
                 await merge_workout_log(
                     session,
@@ -2353,7 +2343,7 @@ class FeishuChannelAdapter:
                     await session.commit()
                     return None
 
-                await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
+                await ensure_user(session, user_id)
                 active_plan = await get_active_plan(session, user_id)
                 await merge_workout_log(
                     session,
