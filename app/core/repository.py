@@ -1,7 +1,8 @@
+import logging
 import secrets
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -34,6 +35,7 @@ from app.schemas.telemetry import BiometricInput, MemoryCategory, OverrideMode, 
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _USER_THREAD_TTL = timedelta(hours=24)
 _SANDBOX_TTL = timedelta(hours=1)
+logger = logging.getLogger(__name__)
 
 
 def _should_enqueue_workbook(user_id: str) -> bool:
@@ -616,6 +618,146 @@ async def upsert_workout_log(
     session.add(row)
     await session.flush()
     return row, False
+
+
+async def get_workout_log_on_date(
+    session: AsyncSession,
+    user_id: str,
+    local_date: date,
+) -> WorkoutLog | None:
+    """查询用户指定自然日最新一条训练打卡日志。"""
+    stmt = (
+        select(WorkoutLog)
+        .where(
+            WorkoutLog.user_id == user_id,
+            WorkoutLog.local_date == local_date,
+        )
+        .order_by(WorkoutLog.recorded_at.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def merge_workout_log(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    plan_id: str | None,
+    day_index: int,
+    local_date: date,
+    status: WorkoutLogStatus,
+    rpe_score: int | None,
+    sets_detail: list[dict[str, Any]],
+    source: Literal["card", "workbook"],
+) -> WorkoutLog:
+    """跨渠道（卡片 ↔ 训练本）合并训练日志：卡片 RPE 优先，组次与状态互补，后提交状态覆盖。"""
+    card_rpe_key = f"feishu_card_rpe:{user_id}:{local_date.isoformat()}"
+    if source == "card" and rpe_score is not None:
+        await upsert_idempotent_response(
+            session,
+            idempotency_key=card_rpe_key,
+            event_type="feishu_card_rpe",
+            snapshot={"rpe_score": rpe_score, "local_date": local_date.isoformat()},
+        )
+
+    plan_cond = WorkoutLog.plan_id.is_(None) if plan_id is None else WorkoutLog.plan_id == plan_id
+    existing_stmt = select(WorkoutLog).where(
+        WorkoutLog.user_id == user_id,
+        plan_cond,
+        WorkoutLog.day_index == day_index,
+        WorkoutLog.local_date == local_date,
+    )
+    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
+    if existing is None:
+        existing = await get_workout_log_on_date(session, user_id, local_date)
+
+    if existing is None:
+        row = WorkoutLog(
+            id=f"wlog_{uuid4().hex[:12]}",
+            user_id=user_id,
+            plan_id=plan_id,
+            day_index=day_index,
+            local_date=local_date,
+            status=status,
+            rpe_score=rpe_score,
+            sets_detail=list(sets_detail),
+        )
+        session.add(row)
+        await session.flush()
+        return row
+
+    if existing.status != status:
+        logger.info(
+            "跨渠道训练日志状态合并(%s): user=%s date=%s %s -> %s",
+            source,
+            user_id,
+            local_date.isoformat(),
+            existing.status,
+            status,
+        )
+    existing.status = status
+
+    if source == "card":
+        if rpe_score is not None:
+            existing.rpe_score = rpe_score
+        if sets_detail:
+            existing.sets_detail = list(sets_detail)
+    else:
+        if sets_detail:
+            existing.sets_detail = list(sets_detail)
+        has_card_rpe = await get_idempotent_response(session, card_rpe_key) is not None
+        if not (has_card_rpe and existing.rpe_score is not None) and rpe_score is not None:
+            existing.rpe_score = rpe_score
+
+    existing.recorded_at = datetime.now(UTC)
+    await session.flush()
+    return existing
+
+
+async def enqueue_workout_status_writeback(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+    target_status: str,
+) -> bool:
+    """在卡片显式打卡/跳过同事务内入队训练本「完成状态」回写任务（唯一列归属例外）。"""
+    if not _should_enqueue_workbook(user_id):
+        return False
+    date_str = local_date.isoformat()
+    await enqueue_projection(
+        session,
+        job_type="workbook_writeback_status",
+        entity_ref={
+            "user_id": user_id,
+            "local_date": date_str,
+            "target_status": target_status,
+        },
+        dedupe_key=f"workbook_writeback_status:{user_id}:{date_str}",
+    )
+    return True
+
+
+async def enqueue_workbook_readback_day(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    local_date: date,
+) -> bool:
+    """入队单日训练本回读任务（Outbox 异步兜底）。"""
+    if not _should_enqueue_workbook(user_id):
+        return False
+    date_str = local_date.isoformat()
+    await enqueue_projection(
+        session,
+        job_type="workbook_readback_day",
+        entity_ref={
+            "user_id": user_id,
+            "local_date": date_str,
+        },
+        dedupe_key=f"workbook_readback_day:{user_id}:{date_str}",
+    )
+    return True
 
 
 async def has_completed_workout_on_date(

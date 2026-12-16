@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -20,8 +21,8 @@ from app.core.repository import (
     get_recent_workout_logs,
     get_safety_blocked_day,
     get_user_profile,
+    get_workout_log_on_date,
     has_any_biometric_on_date,
-    has_any_workout_log_on_date,
     list_active_non_sandbox_users,
     upsert_idempotent_response,
 )
@@ -37,12 +38,15 @@ MAX_DAILY_PROACTIVE_MESSAGES = 3
 INACTIVITY_DAYS_THRESHOLD = 3
 
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
+logger = logging.getLogger(__name__)
 
 # 返回非空 message_id / True 视为发送成功；返回 None / False 视为发送失败（绝不写冷却键）
 ProactiveNotifyFn = Callable[
     [str, ProactiveEventType, str, dict[str, Any]],
     Awaitable[str | bool | None],
 ]
+
+PreEveningReadbackFn = Callable[[AsyncSession, str, date], Awaitable[Any]]
 
 
 def _resolve_timezone(timezone_name: str) -> ZoneInfo:
@@ -343,8 +347,9 @@ async def dispatch_evening_check(
     user_id: str,
     now_utc: datetime | None = None,
     notify_fn: ProactiveNotifyFn | None = None,
+    pre_evening_readback: PreEveningReadbackFn | None = None,
 ) -> HeartbeatEvent | None:
-    """晚间合并卡片（21:00）：训练日未打卡提示 + 当日饮食小结二合一；无内容可报时不发空卡。"""
+    """晚间合并卡片（21:00）：先回读当天训练本，再决定问打卡、仅问 RPE 或发饮食小结。"""
     effective_now = _normalize_utc(now_utc)
     profile = await get_user_profile(session, user_id)
     tz_name = profile.timezone if (profile and profile.timezone) else _DEFAULT_TIMEZONE
@@ -357,12 +362,32 @@ async def dispatch_evening_check(
         )
 
     today = effective_now.astimezone(_resolve_timezone(tz_name)).date()
+    if pre_evening_readback is not None:
+        try:
+            await pre_evening_readback(session, user_id, today)
+        except Exception:
+            logger.warning(
+                "21:00 晚间检查前回读训练本失败（已降级继续）: user_id=%s date=%s",
+                user_id,
+                today.isoformat(),
+                exc_info=True,
+            )
+
     safety_blocked_today = await get_safety_blocked_day(session, user_id, today) is not None
     active_plan = await get_active_plan(session, user_id)
     effective_day = await get_effective_day(session, user_id, today, active_plan=active_plan)
-    has_workout_log = await has_any_workout_log_on_date(session, user_id, today)
+    today_wlog = await get_workout_log_on_date(session, user_id, today)
+
     need_workout_checkin = (
-        not safety_blocked_today and effective_day is not None and not has_workout_log
+        not safety_blocked_today and effective_day is not None and today_wlog is None
+    )
+    rpe_only_checkin = (
+        not safety_blocked_today
+        and effective_day is not None
+        and today_wlog is not None
+        and today_wlog.status == "completed"
+        and bool(today_wlog.sets_detail)
+        and today_wlog.rpe_score is None
     )
 
     today_diets = await get_daily_diet_logs(session, user_id, today)
@@ -387,12 +412,14 @@ async def dispatch_evening_check(
                 f"剩余 **{budget.remaining_calories:.0f} kcal**。"
             )
 
-    if not need_workout_checkin and diet_summary is None:
+    if not need_workout_checkin and not rpe_only_checkin and diet_summary is None:
         return None
 
     parts: list[str] = []
     if need_workout_checkin and effective_day is not None:
         parts.append(f"今天练了吗（{effective_day.focus}）？")
+    elif rpe_only_checkin:
+        parts.append("已同步你的今日训练组次，补选一个整体 RPE（1~10）即可完成今日记录。")
     if diet_summary:
         parts.append(diet_summary)
     message = "\n".join(parts)
@@ -400,6 +427,7 @@ async def dispatch_evening_check(
     payload = {
         "local_date": today.isoformat(),
         "need_workout_checkin": need_workout_checkin,
+        "rpe_only_checkin": rpe_only_checkin,
         "today_focus": effective_day.focus if effective_day is not None else None,
         "diet_summary": diet_summary,
     }
@@ -579,6 +607,7 @@ def register_proactive_handlers(
     worker: OutboxWorker,
     *,
     notify_fn: ProactiveNotifyFn,
+    pre_evening_readback: PreEveningReadbackFn | None = None,
 ) -> None:
     """将进程内主动关怀任务（晨间问候 / 断更关怀 / 晚间卡片）注册到 OutboxWorker。"""
 
@@ -618,6 +647,7 @@ def register_proactive_handlers(
             user_id=user_id,
             now_utc=_parse_job_now_utc(payload),
             notify_fn=notify_fn,
+            pre_evening_readback=pre_evening_readback,
         )
         if evt is not None and evt.reason == "send_failed":
             raise RuntimeError("晚间打卡与饮食小结卡片发送失败")

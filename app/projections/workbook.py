@@ -1,5 +1,9 @@
 import asyncio
+import hashlib
+import json
 import logging
+import math
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -15,13 +19,18 @@ from app.core.models import BiometricLog, DietLog, FeishuWorkbook
 from app.core.repository import (
     delete_projection_maps,
     get_active_plan,
+    get_effective_day,
     get_feishu_workbook,
+    get_idempotent_response,
     get_projection_map,
     get_user_profile,
     list_daily_session_overrides,
     list_projection_maps,
+    mark_safety_blocked_day,
+    merge_workout_log,
     resolve_effective_day_from_plan,
     resolve_local_date,
+    save_idempotent_response,
     upsert_feishu_workbook,
     upsert_projection_map,
 )
@@ -39,6 +48,8 @@ from app.projections.bitable_client import (
 )
 from app.projections.outbox import OutboxWorker
 from app.schemas.fitness import ExerciseItem, WorkoutPlan
+from app.schemas.telemetry import WorkoutLogStatus, WorkoutSetRecord
+from app.tools.safety import evaluate_safety_triage
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +62,7 @@ BODY_RETENTION_DAYS = 365  # 12 个月
 DIET_RETENTION_DAYS = 180  # 6 个月
 
 TARGET_WORKOUT = "bitable_workout"
+TARGET_WORKOUT_READBACK = "bitable_workout_readback"
 TARGET_BODY = "bitable_body"
 TARGET_DIET = "bitable_diet"
 
@@ -96,7 +108,9 @@ class WorkbookTableSchema:
         return frozenset(f.name for f in self.fields if f.owner == "user")
 
 
-# 声明式训练本 Schema：每个字段的 owner（backend / user）为同步列归属的唯一事实来源
+# 声明式训练本 Schema：每个字段的 owner（backend / user）为同步列归属的唯一事实来源。
+# 列归属唯一例外（M3b）：用户在卡片上的显式操作（「练完了」/「今天没练」）可通过 Outbox 回写
+# 「完成状态」用户列，但仅当目标单元格为空或仍是建行默认值（「待训练」）时写入，绝不覆盖手填值。
 WORKBOOK_SCHEMA: dict[str, WorkbookTableSchema] = {
     "workout": WorkbookTableSchema(
         key="workout",
@@ -119,7 +133,7 @@ WORKBOOK_SCHEMA: dict[str, WorkbookTableSchema] = {
                 "完成状态",
                 BITABLE_FIELD_SINGLE_SELECT,
                 "user",
-                options=("待训练", "已完成", "已跳过", "计划已调整"),
+                options=("待训练", "已完成", "部分完成", "跳过", "已跳过", "计划已调整"),
             ),
             BitableFieldSpec("备注", BITABLE_FIELD_TEXT, "user"),
         ),
@@ -259,6 +273,184 @@ def _filter_fields_by_owner(
     schema = WORKBOOK_SCHEMA[table_key]
     allowed = schema.backend_fields if allowed_owner == "backend" else schema.user_fields
     return {k: v for k, v in fields.items() if k in allowed}
+
+
+_WEIGHT_SUFFIX_RE = re.compile(r"(?i)\s*(?:kg|公斤)\s*$")
+_REPS_SPLIT_RE = re.compile(r"[,，/\s、;；]+")
+_RPE_NUMBER_RE = re.compile(r"(?i)^(?:rpe\s*[:：]?\s*)?(\d+(?:\.\d+)?)")
+
+_WORKOUT_STATUS_MAP: dict[str, str] = {
+    "已完成": "completed",
+    "部分完成": "partial",
+    "跳过": "skipped",
+    "已跳过": "skipped",
+    "待训练": "pending",
+    "计划已调整": "adjusted",
+}
+
+
+@dataclass(frozen=True)
+class ParsedRow:
+    """训练日志单行用户列容错解析结果（严格不含任何后端列）。"""
+
+    weight_kg: float | None = None
+    reps_per_set: tuple[int, ...] = ()
+    rpe: int | None = None
+    status: str | None = None
+    raw_status: str = ""
+    notes: str = ""
+
+    @property
+    def has_performance_data(self) -> bool:
+        return bool(
+            self.weight_kg is not None
+            or self.reps_per_set
+            or self.status in ("completed", "partial")
+        )
+
+    @property
+    def has_user_data(self) -> bool:
+        return bool(
+            self.has_performance_data
+            or self.rpe is not None
+            or self.notes
+            or self.status == "skipped"
+        )
+
+
+@dataclass(frozen=True)
+class ReadbackResult:
+    """单日训练本回读执行汇总。"""
+
+    changed: bool = False
+    skipped_unchanged: bool = False
+    wrote_workout_log: bool = False
+    status: WorkoutLogStatus | None = None
+    sets_count: int = 0
+    rpe_score: int | None = None
+    safety_blocked: bool = False
+
+
+def _extract_bitable_text(value: Any) -> str:
+    """容错提取多维表格单元格文本（兼容标量、富文本片段 list 与 {text/value} dict）。"""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        if math.isnan(float(value)):
+            return ""
+        return str(value)
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        inner = value.get("text") if value.get("text") is not None else value.get("value")
+        return _extract_bitable_text(inner)
+    if isinstance(value, list):
+        parts = [_extract_bitable_text(item) for item in value]
+        return "".join(p for p in parts if p).strip()
+    return str(value).strip()
+
+
+def _parse_weight_kg(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return round(val, 2) if (not math.isnan(val) and 0.0 <= val <= 500.0) else None
+    text = _extract_bitable_text(raw)
+    if not text:
+        return None
+    cleaned = _WEIGHT_SUFFIX_RE.sub("", text).strip()
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    if math.isnan(val) or not (0.0 <= val <= 500.0):
+        return None
+    return round(val, 2)
+
+
+def _parse_reps_per_set(raw: Any) -> tuple[int, ...]:
+    if raw is None or isinstance(raw, bool):
+        return ()
+    if isinstance(raw, (int, float)):
+        if math.isnan(float(raw)):
+            return ()
+        n = int(round(float(raw)))
+        return (n,) if 1 <= n <= 100 else ()
+    text = _extract_bitable_text(raw)
+    if not text:
+        return ()
+    tokens = [tok.strip() for tok in _REPS_SPLIT_RE.split(text) if tok.strip()]
+    reps: list[int] = []
+    for tok in tokens:
+        cleaned = tok.removesuffix("次").strip()
+        if not cleaned:
+            continue
+        try:
+            num = float(cleaned)
+        except ValueError:
+            continue
+        if math.isnan(num):
+            continue
+        iv = int(round(num))
+        if 1 <= iv <= 100:
+            reps.append(iv)
+        if len(reps) >= 20:
+            break
+    return tuple(reps)
+
+
+def _parse_rpe(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        if math.isnan(float(raw)):
+            return None
+        iv = int(round(float(raw)))
+        return iv if 1 <= iv <= 10 else None
+    text = _extract_bitable_text(raw)
+    if not text:
+        return None
+    m = _RPE_NUMBER_RE.match(text)
+    if m is None:
+        return None
+    try:
+        iv = int(round(float(m.group(1))))
+    except ValueError:
+        return None
+    return iv if 1 <= iv <= 10 else None
+
+
+def parse_workout_row_user_fields(fields: dict[str, Any]) -> ParsedRow:
+    """纯函数：仅读取 WORKBOOK_SCHEMA 中 owner=user 的列并容错解析为 ParsedRow。"""
+    user_fields = _filter_fields_by_owner("workout", fields or {}, allowed_owner="user")
+    raw_status = _extract_bitable_text(user_fields.get("完成状态"))
+    normalized_status = _WORKOUT_STATUS_MAP.get(raw_status)
+    return ParsedRow(
+        weight_kg=_parse_weight_kg(user_fields.get("实际重量")),
+        reps_per_set=_parse_reps_per_set(user_fields.get("每组实际次数")),
+        rpe=_parse_rpe(user_fields.get("RPE")),
+        status=normalized_status,
+        raw_status=raw_status,
+        notes=_extract_bitable_text(user_fields.get("备注")),
+    )
+
+
+def _hash_user_fields(fields: dict[str, Any]) -> str:
+    """仅对训练日志行中 owner=user 的列计算稳定内容哈希，用于回读增量判重。"""
+    user_fields = _filter_fields_by_owner("workout", fields or {}, allowed_owner="user")
+    canonical = json.dumps(user_fields, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_row_index(entity_id: str) -> int:
+    parts = entity_id.split(":", 1)
+    if len(parts) == 2:
+        try:
+            return int(parts[1])
+        except ValueError:
+            pass
+    return 0
 
 
 def _has_user_filled_workout_data(fields: dict[str, Any]) -> bool:
@@ -838,6 +1030,252 @@ class WorkbookProjector:
 
         return deleted_counts
 
+    async def readback_day(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        local_date: date,
+    ) -> ReadbackResult:
+        """从训练本回读指定自然日的用户列，经安全闸门与内容哈希增量判重后合并入 workout_logs。"""
+        wb = await get_feishu_workbook(session, user_id)
+        if wb is None or not (wb.table_ids or {}).get("workout"):
+            return ReadbackResult()
+
+        date_prefix = f"{local_date.isoformat()}:"
+        all_workout_maps = await list_projection_maps(
+            session,
+            user_id=user_id,
+            target=TARGET_WORKOUT,
+            entity_type="workout_row",
+        )
+        day_maps = [m for m in all_workout_maps if m.entity_id.startswith(date_prefix)]
+        if not day_maps:
+            return ReadbackResult()
+        day_maps.sort(key=lambda m: _parse_row_index(m.entity_id))
+
+        table_id = str(wb.table_ids["workout"])
+        remote_records = await self._client.list_records(wb.app_token, table_id)
+        remote_by_id = {r.record_id: r for r in remote_records}
+
+        existing_hash_maps = await list_projection_maps(
+            session,
+            user_id=user_id,
+            target=TARGET_WORKOUT_READBACK,
+            entity_type="workout_row_readback",
+        )
+        hash_by_record_id = {m.entity_id: m.target_id for m in existing_hash_maps}
+
+        row_entries: list[tuple[int, str, dict[str, Any], str]] = []
+        changed_records: list[tuple[str, str]] = []
+        for m in day_maps:
+            remote = remote_by_id.get(m.target_id)
+            if remote is None:
+                continue
+            new_hash = _hash_user_fields(remote.fields)
+            row_entries.append(
+                (_parse_row_index(m.entity_id), m.target_id, remote.fields, new_hash)
+            )
+            if hash_by_record_id.get(m.target_id) != new_hash:
+                changed_records.append((m.target_id, new_hash))
+
+        if not row_entries:
+            return ReadbackResult()
+        if not changed_records:
+            return ReadbackResult(changed=False, skipped_unchanged=True)
+
+        active_plan = await get_active_plan(session, user_id)
+        effective_day = await get_effective_day(
+            session,
+            user_id,
+            local_date,
+            active_plan=active_plan,
+        )
+        exercises = list(effective_day.exercises) if effective_day is not None else []
+
+        parsed_rows: list[tuple[int, str, ParsedRow]] = []
+        any_safety_blocked = False
+        failed_safety_records: set[str] = set()
+        open_id = user_id.removeprefix("feishu_")
+
+        for row_idx, record_id, raw_fields, _new_hash in row_entries:
+            parsed = parse_workout_row_user_fields(raw_fields)
+            parsed_rows.append((row_idx, record_id, parsed))
+
+            # 自由文本备注必须先过医疗安全闸门；命中时落标并幂等推送红卡（同 record 同内容仅 1 次）
+            if parsed.notes:
+                triage = evaluate_safety_triage(raw_text=parsed.notes)
+                if triage.blocked:
+                    any_safety_blocked = True
+                    safety_msg = (
+                        triage.message or "检测到运动医疗高危风险，请先停止训练并咨询医生。"
+                    )
+                    await mark_safety_blocked_day(
+                        session,
+                        user_id=user_id,
+                        local_date=local_date,
+                        message=safety_msg,
+                    )
+                    note_hash = hashlib.sha256(parsed.notes.encode("utf-8")).hexdigest()[:16]
+                    push_key = f"readback_safety_card:{user_id}:{record_id}:{note_hash}"
+                    if (
+                        self._notifier is not None
+                        and open_id
+                        and await get_idempotent_response(session, push_key) is None
+                    ):
+                        safety_card = CoachCard(
+                            title="医疗安全风险提示",
+                            theme="red",
+                            markdown_body=(
+                                f"{safety_msg}\n\n"
+                                "今天不再安排训练，身体恢复后明天早上的状态签到会重新评估。"
+                            ),
+                        )
+                        sent_id = await self._notifier(open_id, safety_card)
+                        if sent_id:
+                            await save_idempotent_response(
+                                session,
+                                idempotency_key=push_key,
+                                event_type="readback_safety_card",
+                                snapshot={
+                                    "record_id": record_id,
+                                    "local_date": local_date.isoformat(),
+                                    "message_id": sent_id,
+                                },
+                            )
+                        else:
+                            failed_safety_records.add(record_id)
+
+        # 汇总当日多行用户列 -> WorkoutSetRecord 与当日状态 / RPE
+        set_records: list[WorkoutSetRecord] = []
+        rpe_candidates: list[int] = []
+        any_completed_or_partial = False
+        all_skipped = True
+
+        for row_idx, _record_id, parsed in parsed_rows:
+            if parsed.rpe is not None:
+                rpe_candidates.append(parsed.rpe)
+            if parsed.status != "skipped":
+                all_skipped = False
+            if parsed.has_performance_data:
+                any_completed_or_partial = True
+                ex = exercises[row_idx - 1] if 1 <= row_idx <= len(exercises) else None
+                ex_id = ex.exercise_id if ex is not None else f"row_{row_idx}"
+                if parsed.reps_per_set:
+                    sets_completed = len(parsed.reps_per_set)
+                    reps_completed: int | None = min(parsed.reps_per_set)
+                    if ex is not None and ex.reps_min is not None:
+                        hit_target = all(r >= ex.reps_min for r in parsed.reps_per_set)
+                    else:
+                        hit_target = parsed.status != "partial"
+                else:
+                    sets_completed = (
+                        ex.sets if (ex is not None and parsed.status == "completed") else 0
+                    )
+                    reps_completed = None
+                    hit_target = parsed.status == "completed"
+                set_records.append(
+                    WorkoutSetRecord(
+                        exercise_id=ex_id,
+                        sets_completed=sets_completed,
+                        reps_completed=reps_completed,
+                        weight_kg=parsed.weight_kg,
+                        hit_target=hit_target,
+                    )
+                )
+
+        derived_status: WorkoutLogStatus | None = None
+        if any_completed_or_partial:
+            derived_status = "completed"
+        elif parsed_rows and all_skipped:
+            derived_status = "skipped"
+
+        derived_rpe = max(rpe_candidates) if rpe_candidates else None
+        wrote_log = False
+        final_rpe = derived_rpe
+        if derived_status is not None:
+            merged = await merge_workout_log(
+                session,
+                user_id=user_id,
+                plan_id=active_plan.id if active_plan is not None else None,
+                day_index=local_date.isoweekday(),
+                local_date=local_date,
+                status=derived_status,
+                rpe_score=derived_rpe,
+                sets_detail=[item.model_dump(mode="json") for item in set_records],
+                source="workbook",
+            )
+            wrote_log = True
+            final_rpe = merged.rpe_score
+
+        for record_id, new_hash in changed_records:
+            if record_id in failed_safety_records:
+                continue
+            await upsert_projection_map(
+                session,
+                user_id=user_id,
+                entity_type="workout_row_readback",
+                entity_id=record_id,
+                target=TARGET_WORKOUT_READBACK,
+                target_id=new_hash,
+            )
+
+        return ReadbackResult(
+            changed=True,
+            skipped_unchanged=False,
+            wrote_workout_log=wrote_log,
+            status=derived_status,
+            sets_count=len(set_records),
+            rpe_score=final_rpe,
+            safety_blocked=any_safety_blocked,
+        )
+
+    async def writeback_card_status(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        local_date: date,
+        target_status: str,
+    ) -> int:
+        """列归属唯一例外：卡片显式操作仅在单元格为空或「待训练」时回写「完成状态」，绝不覆盖手填值。"""
+        wb = await get_feishu_workbook(session, user_id)
+        if wb is None or not (wb.table_ids or {}).get("workout"):
+            return 0
+
+        date_prefix = f"{local_date.isoformat()}:"
+        all_workout_maps = await list_projection_maps(
+            session,
+            user_id=user_id,
+            target=TARGET_WORKOUT,
+            entity_type="workout_row",
+        )
+        day_maps = [m for m in all_workout_maps if m.entity_id.startswith(date_prefix)]
+        if not day_maps:
+            return 0
+
+        table_id = str(wb.table_ids["workout"])
+        async with self._lock_for_app(wb.app_token):
+            remote_records = await self._client.list_records(wb.app_token, table_id)
+            remote_by_id = {r.record_id: r for r in remote_records}
+
+            to_update: list[BitableRecord] = []
+            for m in day_maps:
+                remote = remote_by_id.get(m.target_id)
+                if remote is None:
+                    continue
+                cur_status = _extract_bitable_text(remote.fields.get("完成状态")).strip()
+                if cur_status in ("", "待训练"):
+                    to_update.append(
+                        BitableRecord(
+                            record_id=m.target_id,
+                            fields={"完成状态": target_status},
+                        )
+                    )
+
+            if to_update:
+                for batch in iter_batches(to_update, self._batch_size):
+                    await self._client.batch_update_records(wb.app_token, table_id, batch)
+            return len(to_update)
+
     async def handle_sync_plan_job(self, session: AsyncSession, payload: dict[str, Any]) -> None:
         user_id = str(payload.get("user_id") or "").strip()
         if user_id:
@@ -860,10 +1298,39 @@ class WorkbookProjector:
         if user_id:
             await self.prune(session, user_id)
 
+    async def handle_readback_day_job(self, session: AsyncSession, payload: dict[str, Any]) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        raw_date = str(payload.get("local_date") or "").strip()
+        if not user_id or not raw_date:
+            return
+        try:
+            target_date = date.fromisoformat(raw_date)
+        except ValueError:
+            return
+        await self.readback_day(session, user_id, target_date)
+
+    async def handle_writeback_status_job(
+        self,
+        session: AsyncSession,
+        payload: dict[str, Any],
+    ) -> None:
+        user_id = str(payload.get("user_id") or "").strip()
+        raw_date = str(payload.get("local_date") or "").strip()
+        target_status = str(payload.get("target_status") or "").strip()
+        if not user_id or not raw_date or not target_status:
+            return
+        try:
+            target_date = date.fromisoformat(raw_date)
+        except ValueError:
+            return
+        await self.writeback_card_status(session, user_id, target_date, target_status)
+
 
 def register_workbook_handlers(worker: OutboxWorker, projector: WorkbookProjector) -> None:
-    """将多维表格「训练本」四类投影任务处理器注册到 OutboxWorker。"""
+    """将多维表格「训练本」投影与回读/回写任务处理器注册到 OutboxWorker。"""
     worker.register_handler("workbook_sync_plan", projector.handle_sync_plan_job)
     worker.register_handler("workbook_upsert_diet", projector.handle_upsert_diet_job)
     worker.register_handler("workbook_upsert_body", projector.handle_upsert_body_job)
     worker.register_handler("workbook_prune", projector.handle_prune_job)
+    worker.register_handler("workbook_readback_day", projector.handle_readback_day_job)
+    worker.register_handler("workbook_writeback_status", projector.handle_writeback_status_job)

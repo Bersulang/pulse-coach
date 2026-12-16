@@ -549,6 +549,35 @@ class OutboxWorker:
                             )
                             enqueued += 1
 
+                    # 3b. 每日 00:05 兜底回读前一天训练本（防用户表格填完但未点卡片）
+                    if has_workbook and "workbook_readback_day" in self._handlers:
+                        yesterday_str = (local_date - timedelta(days=1)).isoformat()
+                        rb_claim = (
+                            pg_insert(EventIdempotencyLog)
+                            .values(
+                                idempotency_key=(
+                                    f"outbox_daily_readback:{user_id}:{yesterday_str}"
+                                ),
+                                event_type="outbox_daily_readback",
+                                response_snapshot={"local_date": yesterday_str},
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=[EventIdempotencyLog.idempotency_key]
+                            )
+                            .returning(EventIdempotencyLog.idempotency_key)
+                        )
+                        if (await session.execute(rb_claim)).scalar_one_or_none() is not None:
+                            await enqueue_projection(
+                                session,
+                                job_type="workbook_readback_day",
+                                entity_ref={
+                                    "user_id": user_id,
+                                    "local_date": yesterday_str,
+                                },
+                                dedupe_key=f"workbook_readback_day:{user_id}:{yesterday_str}",
+                            )
+                            enqueued += 1
+
                 # 4. 每周一 08:00（本地时间）置顶本周课表刷新
                 if (
                     has_active_plan

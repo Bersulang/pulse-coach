@@ -48,6 +48,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 owner_open_id=settings.feishu_owner_open_id,
             )
             outbox_worker = OutboxWorker()
+            wb_projector: WorkbookProjector | None = None
+            if settings.feishu_workbook_enabled:
+                bitable_client = FeishuBitableClient(
+                    app_id=settings.feishu_app_id,
+                    app_secret=feishu_secret,
+                )
+                wb_projector = WorkbookProjector(bitable_client, notifier=adapter.send_card)
+                register_workbook_handlers(outbox_worker, wb_projector)
+                adapter.set_workbook_projector(wb_projector)
+                app.state.workbook_projector = wb_projector
 
             async def _send_proactive_via_feishu(
                 uid: str,
@@ -67,15 +77,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     build_proactive_card(event_type, message, payload=payload),
                 )
 
-            register_proactive_handlers(outbox_worker, notify_fn=_send_proactive_via_feishu)
-            if settings.feishu_workbook_enabled:
-                bitable_client = FeishuBitableClient(
-                    app_id=settings.feishu_app_id,
-                    app_secret=feishu_secret,
-                )
-                wb_projector = WorkbookProjector(bitable_client, notifier=adapter.send_card)
-                register_workbook_handlers(outbox_worker, wb_projector)
-                app.state.workbook_projector = wb_projector
+            register_proactive_handlers(
+                outbox_worker,
+                notify_fn=_send_proactive_via_feishu,
+                pre_evening_readback=(
+                    wb_projector.readback_day if wb_projector is not None else None
+                ),
+            )
             if settings.feishu_calendar_enabled:
                 cal_client = FeishuCalendarClient(
                     app_id=settings.feishu_app_id,

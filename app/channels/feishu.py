@@ -42,6 +42,8 @@ from app.core.database import AsyncSessionLocal
 from app.core.diet_service import confirm_meal_service
 from app.core.repository import (
     claim_idempotency_key,
+    enqueue_workbook_readback_day,
+    enqueue_workout_status_writeback,
     ensure_user,
     get_active_plan,
     get_daily_session_override,
@@ -54,13 +56,13 @@ from app.core.repository import (
     get_thread_run,
     get_user_profile,
     has_completed_workout_on_date,
+    merge_workout_log,
     resolve_local_date,
     save_idempotent_response,
     update_thread_run_status,
     upsert_daily_session_override,
     upsert_idempotent_response,
     upsert_user_profile,
-    upsert_workout_log,
 )
 from app.projections.capabilities import clear_capability_unavailable
 from app.projections.outbox import enqueue_projection
@@ -373,6 +375,7 @@ def build_proactive_card(
     if event_type == "evening_check":
         return build_evening_check_card(
             need_workout_checkin=bool(meta.get("need_workout_checkin", False)),
+            rpe_only_checkin=bool(meta.get("rpe_only_checkin", False)),
             diet_summary=meta.get("diet_summary") or (message if not meta else None),
             today_focus=meta.get("today_focus"),
             local_date_str=str(meta.get("local_date") or ""),
@@ -595,6 +598,7 @@ class FeishuChannelAdapter:
         owner_open_id: str = "",
         is_sandbox: bool = False,
         plan_graph: Any | None = None,
+        workbook_projector: Any | None = None,
     ) -> None:
         import lark_oapi as lark
 
@@ -603,6 +607,7 @@ class FeishuChannelAdapter:
         self.owner_open_id = owner_open_id
         self.is_sandbox = is_sandbox
         self._plan_graph = plan_graph
+        self._workbook_projector = workbook_projector
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._client = (
             lark.Client.builder()
@@ -611,6 +616,10 @@ class FeishuChannelAdapter:
             .log_level(lark.LogLevel.WARNING)
             .build()
         )
+
+    def set_workbook_projector(self, projector: Any | None) -> None:
+        """注入训练本投影器（供「练完了」与「同步训练记录」菜单立即执行回读）。"""
+        self._workbook_projector = projector
 
     def _get_plan_graph(self) -> Any:
         graph = getattr(self, "_plan_graph", None)
@@ -1666,6 +1675,23 @@ class FeishuChannelAdapter:
                         target_date = None
                 local_date = resolve_local_date(tz_name, target_date)
 
+                # 服务端安全熔断防线最高优先：当日触发医疗高危熔断时，全部按钮一律拒绝且不附训练按钮
+                safety_block = await get_safety_blocked_day(session, user_id, local_date)
+                if safety_block is not None:
+                    safety_msg = str(
+                        safety_block.get("message") or "检测到运动医疗高危风险，请先停止训练。"
+                    )
+                    blocked_safety_card = CoachCard(
+                        title="医疗安全风险提示",
+                        theme="red",
+                        markdown_body=(
+                            f"{safety_msg}\n\n请先咨询医生。今天不再安排训练，"
+                            "身体恢复后明天早上的状态签到会重新评估。"
+                        ),
+                    )
+                    await self.update_card(open_message_id, blocked_safety_card)
+                    return blocked_safety_card
+
                 if await has_completed_workout_on_date(session, user_id, local_date):
                     claimed = await claim_idempotency_key(
                         session,
@@ -1688,23 +1714,6 @@ class FeishuChannelAdapter:
                     )
                     await self.update_card(open_message_id, done_card)
                     return done_card
-
-                # 服务端安全熔断防线：当日触发医疗高危熔断时，全部三个按钮一律拒绝且不附训练按钮
-                safety_block = await get_safety_blocked_day(session, user_id, local_date)
-                if safety_block is not None:
-                    safety_msg = str(
-                        safety_block.get("message") or "检测到运动医疗高危风险，请先停止训练。"
-                    )
-                    blocked_safety_card = CoachCard(
-                        title="医疗安全风险提示",
-                        theme="red",
-                        markdown_body=(
-                            f"{safety_msg}\n\n请先咨询医生。今天不再安排训练，"
-                            "身体恢复后明天早上的状态签到会重新评估。"
-                        ),
-                    )
-                    await self.update_card(open_message_id, blocked_safety_card)
-                    return blocked_safety_card
 
                 # 服务端普通红灯防线（分数 < 50 且未熔断）：仅拒绝「照常练」，允许主动恢复或降载
                 if action_id == "readiness_keep_plan":
@@ -1890,8 +1899,10 @@ class FeishuChannelAdapter:
             raw_date_str = str((value or {}).get("local_date") or "").strip()
             rpe_score, errors = parse_evening_rpe_form(form_value)
             if errors or rpe_score is None:
+                rpe_only = bool((value or {}).get("rpe_only", False))
                 err_card = build_evening_check_card(
-                    need_workout_checkin=True,
+                    need_workout_checkin=not rpe_only,
+                    rpe_only_checkin=rpe_only,
                     diet_summary=None,
                     today_focus=None,
                     local_date_str=raw_date_str,
@@ -1927,7 +1938,7 @@ class FeishuChannelAdapter:
 
                 await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
                 active_plan = await get_active_plan(session, user_id)
-                await upsert_workout_log(
+                await merge_workout_log(
                     session,
                     user_id=user_id,
                     plan_id=active_plan.id if active_plan is not None else None,
@@ -1936,8 +1947,37 @@ class FeishuChannelAdapter:
                     status="completed",
                     rpe_score=rpe_score,
                     sets_detail=[],
+                    source="card",
                 )
+                await enqueue_workout_status_writeback(
+                    session,
+                    user_id=user_id,
+                    local_date=local_date,
+                    target_status="已完成",
+                )
+                wb_projector = getattr(self, "_workbook_projector", None)
+                if wb_projector is None:
+                    await enqueue_workbook_readback_day(
+                        session,
+                        user_id=user_id,
+                        local_date=local_date,
+                    )
                 await session.commit()
+
+            # 「练完了」提交后立即回读当天训练本行，合并表格中填写的组次明细（卡片 RPE 优先）
+            wb_projector = getattr(self, "_workbook_projector", None)
+            if wb_projector is not None:
+                try:
+                    async with AsyncSessionLocal() as rb_session:
+                        await wb_projector.readback_day(rb_session, user_id, local_date)
+                        await rb_session.commit()
+                except Exception:
+                    logger.warning(
+                        "「练完了」后立即回读训练本失败（已忽略，不影响打卡确认）: user=%s date=%s",
+                        user_id,
+                        local_date.isoformat(),
+                        exc_info=True,
+                    )
 
             done_card = CoachCard(
                 title="今日训练已打卡",
@@ -1980,7 +2020,7 @@ class FeishuChannelAdapter:
 
                 await ensure_user(session, user_id, is_sandbox=self.is_sandbox)
                 active_plan = await get_active_plan(session, user_id)
-                await upsert_workout_log(
+                await merge_workout_log(
                     session,
                     user_id=user_id,
                     plan_id=active_plan.id if active_plan is not None else None,
@@ -1989,6 +2029,13 @@ class FeishuChannelAdapter:
                     status="skipped",
                     rpe_score=None,
                     sets_detail=[],
+                    source="card",
+                )
+                await enqueue_workout_status_writeback(
+                    session,
+                    user_id=user_id,
+                    local_date=local_date,
+                    target_status="跳过",
                 )
                 await session.commit()
 
@@ -2112,6 +2159,76 @@ class FeishuChannelAdapter:
                         "完成建档并确认方案后会自动创建并推送打开链接。"
                     ),
                 )
+            await self.send_card(open_id, card)
+            return card
+
+        if event_key == "menu_sync_workbook":
+            async with AsyncSessionLocal() as session:
+                wb = await get_feishu_workbook(session, user_id)
+                profile = await get_user_profile(session, user_id)
+                tz_name = profile.timezone if (profile and profile.timezone) else "Asia/Shanghai"
+                local_date = resolve_local_date(tz_name)
+                if wb is None:
+                    card = CoachCard(
+                        title="训练本尚未创建",
+                        theme="blue",
+                        markdown_body=(
+                            "你的专属多维表格「训练本」尚未创建，"
+                            "完成建档并确认方案后即可使用训练记录同步。"
+                        ),
+                    )
+                else:
+                    wb_projector = getattr(self, "_workbook_projector", None)
+                    if wb_projector is not None:
+                        rb_res = await wb_projector.readback_day(session, user_id, local_date)
+                        await session.commit()
+                        if rb_res.safety_blocked:
+                            card = CoachCard(
+                                title="同步完成 · 检测到安全风险",
+                                theme="red",
+                                markdown_body=(
+                                    f"已同步 **{local_date.isoformat()}** 训练本备注，"
+                                    "检测到医疗安全风险提示，请先查看上方安全卡片并暂停训练。"
+                                ),
+                            )
+                        elif rb_res.wrote_workout_log:
+                            rpe_part = (
+                                f"，RPE **{rb_res.rpe_score}**"
+                                if rb_res.rpe_score is not None
+                                else ""
+                            )
+                            card = CoachCard(
+                                title="已同步今日训练记录",
+                                theme="green",
+                                markdown_body=(
+                                    f"已从训练本同步 **{local_date.isoformat()}** 训练记录："
+                                    f"状态 **{rb_res.status}**，共 **{rb_res.sets_count}** 项动作"
+                                    f"{rpe_part}。"
+                                ),
+                            )
+                        else:
+                            card = CoachCard(
+                                title="今日训练记录已是最新",
+                                theme="blue",
+                                markdown_body=(
+                                    f"已检查 **{local_date.isoformat()}** 训练本，"
+                                    "当前暂无新增的训练记录改动。"
+                                ),
+                            )
+                    else:
+                        await enqueue_workbook_readback_day(
+                            session,
+                            user_id=user_id,
+                            local_date=local_date,
+                        )
+                        await session.commit()
+                        card = CoachCard(
+                            title="已触发同步训练记录",
+                            theme="green",
+                            markdown_body=(
+                                f"已将 **{local_date.isoformat()}** 的训练本回读任务加入后台队列。"
+                            ),
+                        )
             await self.send_card(open_id, card)
             return card
 

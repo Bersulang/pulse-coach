@@ -303,13 +303,19 @@ def build_evening_check_card(
     diet_summary: str | None,
     today_focus: str | None,
     local_date_str: str,
+    rpe_only_checkin: bool = False,
     errors: list[str] | None = None,
 ) -> CoachCard:
-    """构建晚间合并卡片：训练打卡（「练完了」+ RPE 表单 / 「今天没练」）与当日饮食小结二合一。"""
+    """构建晚间合并卡片：支持完整训练打卡、仅补填 RPE（表格已有组次）与饮食小结。"""
     sections: list[str] = []
     if need_workout_checkin:
         focus_part = f"（今日计划：**{today_focus}**）" if today_focus else ""
         sections.append(f"晚上好！今天练了吗{focus_part}？选一个 RPE 即可一键完成今日打卡。")
+    elif rpe_only_checkin:
+        sections.append(
+            "晚上好！已从训练本同步你今天填写的动作组次，补选一个整体主观体感 RPE（1~10），"
+            "帮助我更准确地评估下周进阶。"
+        )
     else:
         sections.append("晚上好！这是你今天的饮食能量小结：")
 
@@ -321,13 +327,14 @@ def build_evening_check_card(
 
     markdown_body = "\n\n".join(sections)
 
-    if not need_workout_checkin:
+    if not need_workout_checkin and not rpe_only_checkin:
         return CoachCard(
             title="晚间小结 · 今日营养回顾",
             theme="blue",
             markdown_body=markdown_body,
         )
 
+    submit_label = "练完了" if need_workout_checkin else "提交 RPE"
     body_elements: list[dict[str, Any]] = [
         {"tag": "markdown", "content": markdown_body},
         {
@@ -339,40 +346,45 @@ def build_evening_check_card(
                     "name": "rpe_score",
                     "placeholder": {
                         "tag": "plain_text",
-                        "content": "选择今日训练体感 RPE（1~10，点「练完了」必填）",
+                        "content": f"选择今日训练体感 RPE（1~10，点「{submit_label}」必填）",
                     },
                     "options": _select_options(RPE_OPTIONS),
                 },
                 {
                     "tag": "button",
                     "name": "evening_workout_done",
-                    "text": {"tag": "plain_text", "content": "练完了"},
+                    "text": {"tag": "plain_text", "content": submit_label},
                     "type": "primary",
                     "form_action_type": "submit",
                     "value": {
                         "action_id": "evening_workout_done",
                         "local_date": local_date_str,
+                        "rpe_only": rpe_only_checkin and not need_workout_checkin,
                     },
                 },
             ],
         },
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": "今天没练"},
-            "type": "default",
-            "behaviors": [
-                {
-                    "type": "callback",
-                    "value": {
-                        "action_id": "evening_workout_skipped",
-                        "local_date": local_date_str,
-                    },
-                }
-            ],
-        },
     ]
+    if need_workout_checkin:
+        body_elements.append(
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "今天没练"},
+                "type": "default",
+                "behaviors": [
+                    {
+                        "type": "callback",
+                        "value": {
+                            "action_id": "evening_workout_skipped",
+                            "local_date": local_date_str,
+                        },
+                    }
+                ],
+            }
+        )
+    card_title = "晚间打卡 · 今天练了吗" if need_workout_checkin else "晚间补充 · 记录今日训练 RPE"
     return CoachCard(
-        title="晚间打卡 · 今天练了吗",
+        title=card_title,
         theme="orange" if errors else "blue",
         markdown_body=markdown_body,
         body_elements=body_elements,
