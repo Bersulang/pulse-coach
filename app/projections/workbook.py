@@ -8,7 +8,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
-from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
@@ -44,6 +43,7 @@ from app.projections.bitable_client import (
     BitableFieldSpec,
     BitableRecord,
     BitableViewSpec,
+    deterministic_uuid4,
     iter_batches,
 )
 from app.projections.docs import get_exercise_manual_links
@@ -81,12 +81,12 @@ _PRECISION_CN: dict[str, str] = {
     "rough": "粗记",
 }
 
-_CLIENT_TOKEN_NAMESPACE = UUID("6b8b4567-327b-4f90-a7d3-9a6e8c2d41e0")
-
-
 def make_batch_client_token(user_id: str, table_key: str, entity_ids: list[str]) -> str:
-    """为单批多维表格创建请求生成确定性 UUIDv5 client_token，确保网络丢包重试幂等。"""
-    return str(uuid5(_CLIENT_TOKEN_NAMESPACE, f"{user_id}|{table_key}|{','.join(entity_ids)}"))
+    """为单批多维表格创建请求生成确定性 client_token（UUIDv4 格式），确保网络丢包重试幂等。
+
+    注意：飞书要求 client_token 为 UUIDv4 格式，直接使用 uuid5 字符串会被拒绝（错误码 1254037）。
+    """
+    return deterministic_uuid4(f"workbook|{user_id}|{table_key}|{','.join(entity_ids)}")
 
 
 @dataclass(frozen=True)
@@ -540,12 +540,15 @@ class WorkbookProjector:
 
             if wb is None:
                 app_info = await self._client.create_app("Pulse-Coach 训练本", time_zone=tz_name)
+                initial_ids: dict[str, Any] = {}
+                if app_info.default_table_id:
+                    initial_ids["_default_table_id"] = app_info.default_table_id
                 wb = await upsert_feishu_workbook(
                     session,
                     user_id=user_id,
                     app_token=app_info.app_token,
                     url=app_info.url,
-                    table_ids={},
+                    table_ids=initial_ids,
                     schema_version=WORKBOOK_SCHEMA_VERSION,
                 )
                 await session.commit()
@@ -590,6 +593,39 @@ class WorkbookProjector:
                                 schema_version=WORKBOOK_SCHEMA_VERSION,
                             )
                             await session.commit()
+
+                # 2.5 清理飞书创建多维表格时自动附带的默认数据表（10 行空白记录）。
+                #     只有在三张业务表都已建好、且默认表里没有任何内容时才删除；
+                #     若用户已在其中填写过内容则保留，并记录为已处理，避免误删。
+                default_tid = str(table_ids.get("_default_table_id") or "")
+                if (
+                    default_tid
+                    and not table_ids.get("_default_table_cleaned")
+                    and default_tid not in {str(table_ids.get(k) or "") for k in WORKBOOK_SCHEMA}
+                ):
+                    default_records = await self._client.list_records(wb.app_token, default_tid)
+                    has_content = any(
+                        any(v not in (None, "", [], {}) for v in (rec.fields or {}).values())
+                        for rec in default_records
+                    )
+                    if has_content:
+                        logger.warning(
+                            "训练本默认数据表中已有用户内容，保留不删除: user=%s table=%s",
+                            user_id,
+                            default_tid,
+                        )
+                    else:
+                        await self._client.delete_table(wb.app_token, default_tid)
+                    table_ids["_default_table_cleaned"] = True
+                    wb = await upsert_feishu_workbook(
+                        session,
+                        user_id=user_id,
+                        app_token=wb.app_token,
+                        url=wb.url,
+                        table_ids=table_ids,
+                        schema_version=WORKBOOK_SCHEMA_VERSION,
+                    )
+                    await session.commit()
 
                 # 3. 添加主人为可管理协作者
                 if not table_ids.get("_collaborator_added"):

@@ -3,7 +3,7 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -71,6 +71,7 @@ class _FakeBitableClient:
         self.create_table_calls = 0
         self.create_view_calls = 0
         self.collaborator_calls = 0
+        self.deleted_tables: list[tuple[str, str]] = []
         self.delete_batch_sizes: list[int] = []
         self.create_batch_sizes: list[int] = []
         self.update_batch_sizes: list[int] = []
@@ -106,12 +107,30 @@ class _FakeBitableClient:
     ) -> BitableAppInfo:
         self.create_app_calls += 1
         token = self._next_id("bascn")
+        # 与真实飞书一致：新建多维表格会自动附带一张默认数据表和 10 行空白记录
+        default_tid = self._next_id("tbl_default")
+        self.tables[(token, default_tid)] = {"name": "数据表", "fields": []}
+        self.records[(token, default_tid)] = {
+            self._next_id("rec_blank"): {} for _ in range(10)
+        }
+        self.views[(token, default_tid)] = []
         info = BitableAppInfo(
             app_token=token,
             url=f"https://feishu.cn/base/{token}",
+            default_table_id=default_tid,
         )
         self.apps[token] = info
         return info
+
+    async def delete_table(self, app_token: str, table_id: str) -> None:
+        await self._enter_write(app_token)
+        try:
+            self.deleted_tables.append((app_token, table_id))
+            self.tables.pop((app_token, table_id), None)
+            self.records.pop((app_token, table_id), None)
+            self.views.pop((app_token, table_id), None)
+        finally:
+            self._exit_write(app_token)
 
     async def create_table(
         self,
@@ -186,6 +205,15 @@ class _FakeBitableClient:
             ):
                 raise RuntimeError("模拟第 N 批批量创建失败")
             if client_token:
+                # 与真实飞书一致：client_token 必须是 UUIDv4 格式，否则报 1254037
+                try:
+                    parsed_token = UUID(client_token)
+                except ValueError:
+                    parsed_token = None
+                if parsed_token is None or parsed_token.version != 4:
+                    raise RuntimeError(
+                        "批量新增多维表格记录失败: code=1254037 msg=Invalid client token"
+                    )
                 tok_key = (app_token, table_id, client_token)
                 if tok_key in self._client_tokens:
                     return list(self._client_tokens[tok_key])
@@ -1377,3 +1405,87 @@ async def test_m2a_negative_utc_timezone_workout_fields_and_ready_card_retry() -
         assert notify_attempts == 2
     finally:
         await _cleanup_m2a_user(user_id)
+
+
+# =============================================================================
+# 真机回归：client_token 必须为 UUIDv4；飞书自动创建的默认数据表需清理
+# =============================================================================
+
+
+def test_batch_client_token_is_deterministic_uuid4() -> None:
+    from app.projections.workbook import make_batch_client_token
+
+    token_a = make_batch_client_token("feishu_ou_x", "workout", ["2026-12-17:1", "2026-12-17:2"])
+    token_b = make_batch_client_token("feishu_ou_x", "workout", ["2026-12-17:1", "2026-12-17:2"])
+    token_c = make_batch_client_token("feishu_ou_x", "workout", ["2026-12-18:1"])
+    assert token_a == token_b
+    assert token_a != token_c
+    assert UUID(token_a).version == 4
+
+
+async def test_real_client_split_batches_use_distinct_uuid4_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.projections.bitable_client import FeishuBitableClient
+
+    client = FeishuBitableClient(app_id="cli_test", app_secret="sec_test")
+    seen_tokens: list[str | None] = []
+
+    def _fake_batch_create(app_token, table_id, batch, token):  # noqa: ANN001
+        seen_tokens.append(token)
+        return [f"rec_{len(seen_tokens)}_{i}" for i in range(len(batch))]
+
+    monkeypatch.setattr(client, "_batch_create_sync", _fake_batch_create)
+    base_token = "ea9f81f0-fe87-4fc0-817a-9f7196806768"
+    ids = await client.batch_create_records(
+        "bascn_x", "tbl_x", [{"动作": f"a{i}"} for i in range(1200)], client_token=base_token
+    )
+    assert len(ids) == 1200
+    assert len(seen_tokens) == 3
+    assert len(set(seen_tokens)) == 3
+    assert all(t is not None and UUID(t).version == 4 for t in seen_tokens)
+
+
+async def test_default_blank_table_is_removed_but_kept_when_user_filled_it() -> None:
+    suffix = uuid4().hex[:8]
+    users = [f"feishu_ou_deftbl_{suffix}_a", f"feishu_ou_deftbl_{suffix}_b"]
+
+    async def _notifier(_open_id: str, _card: CoachCard) -> str:
+        return "om_ready"
+
+    try:
+        # A. 默认表只有空白记录 -> 初始化完成后被删除
+        client_a = _FakeBitableClient()
+        await _seed_feishu_user_and_plan(users[0])
+        async with AsyncSessionLocal() as session:
+            wb_a = await WorkbookProjector(client_a, notifier=_notifier).ensure_workbook(
+                session, users[0]
+            )
+        default_a = wb_a.table_ids["_default_table_id"]
+        assert (wb_a.app_token, default_a) in client_a.deleted_tables
+        assert (wb_a.app_token, default_a) not in client_a.tables
+        assert wb_a.table_ids["_default_table_cleaned"] is True
+        assert len([k for k in client_a.tables if k[0] == wb_a.app_token]) == 3
+
+        # B. 用户已在默认表填写内容 -> 保留不删
+        client_b = _FakeBitableClient()
+        original_create_app = client_b.create_app
+
+        async def _create_app_with_content(name: str, *, time_zone: str = "Asia/Shanghai"):
+            info = await original_create_app(name, time_zone=time_zone)
+            rows = client_b.records[(info.app_token, info.default_table_id)]
+            first_rid = next(iter(rows))
+            rows[first_rid] = {"文本": "我自己记的笔记"}
+            return info
+
+        client_b.create_app = _create_app_with_content  # type: ignore[method-assign]
+        await _seed_feishu_user_and_plan(users[1])
+        async with AsyncSessionLocal() as session:
+            wb_b = await WorkbookProjector(client_b, notifier=_notifier).ensure_workbook(
+                session, users[1]
+            )
+        assert client_b.deleted_tables == []
+        assert wb_b.table_ids["_default_table_cleaned"] is True
+    finally:
+        for uid in users:
+            await _cleanup_m2a_user(uid)

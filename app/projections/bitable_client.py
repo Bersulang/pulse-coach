@@ -2,11 +2,24 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
+from uuid import UUID, uuid5
 
 logger = logging.getLogger(__name__)
 
 # 飞书多维表格批量接口单次记录数硬上限
 MAX_BITABLE_BATCH_SIZE = 500
+
+_CLIENT_TOKEN_NAMESPACE = UUID("6f1c2a4e-3b7d-4c8e-9a5f-1d2e3f4a5b6c")
+
+
+def deterministic_uuid4(seed: str) -> str:
+    """由种子确定性地生成 UUIDv4 格式的字符串。
+
+    飞书多维表格批量新增接口要求 client_token 必须是 UUIDv4 格式（否则报 1254037），
+    而幂等重试又要求同一批数据每次得到相同的 token：先用 uuid5 做确定性哈希，
+    再按 RFC 4122 设置 version=4 与 variant 位，得到合法且可复现的 v4 字符串。
+    """
+    return str(UUID(bytes=uuid5(_CLIENT_TOKEN_NAMESPACE, seed).bytes, version=4))
 
 # 飞书多维表格字段类型枚举
 BITABLE_FIELD_TEXT = 1
@@ -21,6 +34,8 @@ class BitableAppInfo:
 
     app_token: str
     url: str
+    # 创建多维表格时飞书会自动附带一张默认数据表（含 10 行空白记录），需在初始化后清理
+    default_table_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -117,6 +132,8 @@ class BitableClient(Protocol):
         filter_expr: str | None = None,
     ) -> list[BitableRecord]: ...
 
+    async def delete_table(self, app_token: str, table_id: str) -> None: ...
+
 
 def iter_batches[T](items: list[T], batch_size: int = MAX_BITABLE_BATCH_SIZE) -> list[list[T]]:
     """按飞书 500 条硬上限切分批量请求。"""
@@ -155,6 +172,7 @@ class FeishuBitableClient:
         return BitableAppInfo(
             app_token=str(app_obj.app_token or ""),
             url=str(app_obj.url or ""),
+            default_table_id=str(getattr(app_obj, "default_table_id", None) or ""),
         )
 
     def _create_table_sync(
@@ -330,6 +348,14 @@ class FeishuBitableClient:
         if not response.success():
             raise RuntimeError(f"批量删除多维表格记录失败: code={response.code} msg={response.msg}")
 
+    def _delete_table_sync(self, app_token: str, table_id: str) -> None:
+        from lark_oapi.api.bitable.v1 import DeleteAppTableRequest
+
+        request = DeleteAppTableRequest.builder().app_token(app_token).table_id(table_id).build()
+        response = self._client.bitable.v1.app_table.delete(request)
+        if not response.success():
+            raise RuntimeError(f"删除多维表格数据表失败: code={response.code} msg={response.msg}")
+
     def _list_records_sync(
         self,
         app_token: str,
@@ -414,10 +440,11 @@ class FeishuBitableClient:
         created_ids: list[str] = []
         batches = iter_batches(records, MAX_BITABLE_BATCH_SIZE)
         for idx, batch in enumerate(batches):
+            # 拆批后每批需要各自独立且仍为 UUIDv4 格式的幂等 token
             batch_token = (
                 client_token
                 if (client_token and len(batches) == 1)
-                else (f"{client_token}-{idx}" if client_token else None)
+                else (deterministic_uuid4(f"{client_token}|{idx}") if client_token else None)
             )
             ids = await asyncio.to_thread(
                 self._batch_create_sync,
@@ -446,6 +473,9 @@ class FeishuBitableClient:
     ) -> None:
         for batch in iter_batches(record_ids, MAX_BITABLE_BATCH_SIZE):
             await asyncio.to_thread(self._batch_delete_sync, app_token, table_id, batch)
+
+    async def delete_table(self, app_token: str, table_id: str) -> None:
+        await asyncio.to_thread(self._delete_table_sync, app_token, table_id)
 
     async def list_records(
         self,
