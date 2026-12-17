@@ -41,6 +41,8 @@ def _create_chat_model(
     base_url: str,
     model: str,
     temperature: float,
+    timeout_seconds: float,
+    max_retries: int,
 ) -> BaseChatModel:
     """构造真实的 OpenAI 兼容 ChatOpenAI 实例（校验通过后调用）。"""
     _ = task_type
@@ -49,10 +51,10 @@ def _create_chat_model(
         base_url=base_url,
         model=model,
         temperature=temperature,
-        timeout=30.0,
-        max_retries=2,
-        http_client=httpx.Client(follow_redirects=False, timeout=30.0),
-        http_async_client=httpx.AsyncClient(follow_redirects=False, timeout=30.0),
+        timeout=timeout_seconds,
+        max_retries=max_retries,
+        http_client=httpx.Client(follow_redirects=False, timeout=timeout_seconds),
+        http_async_client=httpx.AsyncClient(follow_redirects=False, timeout=timeout_seconds),
     )
 
 
@@ -88,4 +90,6 @@ def get_llm(
         base_url=resolved_url,
         model=resolved_model,
         temperature=temperature,
+        timeout_seconds=max(5.0, float(settings.llm_timeout_seconds)),
+        max_retries=max(0, int(settings.llm_max_retries)),
     )

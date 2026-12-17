@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -27,6 +28,15 @@ from app.projections.workbook import WorkbookProjector, register_workbook_handle
 from app.routers import diet_router, plans_router, telemetry_router
 
 configure_windows_event_loop()
+
+# uvicorn 只为自己的 logger 配置输出；业务模块（app.*）的日志需要单独挂处理器，否则
+# logger.warning / logger.exception 的排障信息不会出现在服务日志中。
+_app_logger = logging.getLogger("app")
+if not _app_logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    _app_logger.addHandler(_handler)
+    _app_logger.setLevel(logging.INFO)
 
 
 @asynccontextmanager

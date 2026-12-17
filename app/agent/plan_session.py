@@ -163,6 +163,14 @@ async def run_plan_session(
         await sink.on_done(final_status)
         return final_status
     except AppException as exc:
+        # 业务异常（如上游模型超时）同样必须落日志，否则排障时只能看到卡片上的通用提示
+        logger.warning(
+            "主规划编排失败: thread_id=%s code=%s detail=%s",
+            thread_id,
+            exc.error.code,
+            exc.detail,
+            exc_info=True,
+        )
         await _persist_terminal_status(thread_id, "failed")
         await sink.on_error(exc.error.code, exc.error.message, exc.detail)
         return "failed"

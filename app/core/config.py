@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-flash"
+    # 单次模型调用超时（秒）与失败重试次数。生成整周训练计划的输出较长，
+    # 带校验反馈的重试轮次在 DeepSeek 上实测超过 30 秒，因此默认放宽到 120 秒。
+    llm_timeout_seconds: float = 120.0
+    llm_max_retries: int = 1
 
     # 多模态模型配置，用于处理上传的饮食图片计算(不属于启动配置可以不显示提供)
     vlm_api_key: SecretStr | None = None
