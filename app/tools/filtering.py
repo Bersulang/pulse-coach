@@ -15,6 +15,7 @@ from app.schemas.fitness import (
     UserProfile,
 )
 from app.tools.catalog import (
+    PLANNING_FOOD_CATEGORIES,
     ExerciseRecord,
     get_food_map,
     load_evidence,
@@ -40,6 +41,8 @@ def _to_exercise_candidate(rec: ExerciseRecord) -> ExerciseCandidate:
         exercise_id=rec.exercise_id,
         name=rec.name,
         primary_muscles=list(rec.primary_muscles),
+        measure=rec.measure,
+        suggested_duration_seconds=rec.suggested_duration_seconds,
     )
 
 
@@ -88,11 +91,13 @@ def filter_exercises(profile: UserProfile, policy: GoalPolicy) -> ExerciseFilter
 
 
 def filter_foods(profile: UserProfile) -> tuple[FoodCandidate, ...]:
-    """确定性食物硬过滤：严格剔除过敏原/忌口并匹配烹饪条件，实现 0% 过敏原泄露。"""
+    """确定性食物硬过滤：仅保留基础食材类别，严格剔除过敏原/忌口并匹配烹饪条件。"""
     user_restrictions = set(profile.dietary_restrictions or ())
     candidates: list[FoodCandidate] = []
 
     for food in load_foods():
+        if food.category not in PLANNING_FOOD_CATEGORIES:
+            continue
         if not user_restrictions.isdisjoint(food.excluded_for):
             continue
         if profile.cooking_condition not in food.suitable_cooking:

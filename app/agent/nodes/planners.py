@@ -17,7 +17,8 @@ _WORKOUT_SYSTEM_PROMPT = """你是 Pulse-Coach 运动科学体能教练（Workou
 2. 只能从 evidence_context 中引用 evidence_id，严禁杜撰论文或 DOI。
 3. 每周训练天数必须严格等于 days_per_week，day_index 取 1~7 且不重复。
 4. 每个动作的 rest_seconds 必须 ≥ min_rest_seconds；次数型动作只填 reps_min/reps_max，
-   计时型动作（如平板支撑、静蹲、快走）只填 duration_seconds，严禁混填。
+   计时型动作（候选条目 measure="timed"，如平板支撑、静蹲、快走）只填 duration_seconds，
+   可参考 suggested_duration_seconds；measure="reps" 的动作只填次数，严禁混填。
 5. 若存在上次校验反馈（prior_errors），必须逐条精准修正。
 6. 若存在用户调整意见（revision_feedback），
    必须在遵守安全动作池与策略约束的前提下响应用户偏好。

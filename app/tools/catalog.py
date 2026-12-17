@@ -2,17 +2,27 @@ import json
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.fitness import (
     CookingCondition,
     DietaryRestrictionTag,
     EquipmentTag,
     EvidenceItem,
+    ExerciseMeasure,
     ImpactLevel,
     InjuryTag,
     MuscleGroup,
+)
+
+FoodCategory = Literal["protein", "carbs", "vegetable", "fat", "fruit", "dish", "snack", "beverage"]
+
+# 可参与配餐规划的基础食材类别；成品菜（dish）、零食（snack）、饮品（beverage）
+# 仅用于拍照/文字记餐时对齐识别，不进入规划与再平衡候选池
+PLANNING_FOOD_CATEGORIES: frozenset[str] = frozenset(
+    {"protein", "carbs", "vegetable", "fat", "fruit"}
 )
 
 # 指向仓库根目录下的 data/，与进程工作目录无关
@@ -33,8 +43,19 @@ class ExerciseRecord(BaseModel):
     secondary_muscles: tuple[MuscleGroup, ...] = ()
     is_compound: bool = False
     demo_images: tuple[str, ...] = ()
+    measure: ExerciseMeasure = "reps"
+    suggested_duration_seconds: int | None = Field(default=None, ge=10, le=600)
     cues: tuple[str, ...] = ()
     common_mistakes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_measure(self) -> Self:
+        # 计时型动作必须给出建议时长（供兜底模板与规划参考），次数型动作不得填写
+        if (self.measure == "timed") != (self.suggested_duration_seconds is not None):
+            raise ValueError(
+                f"{self.exercise_id}: 计时型动作必须且只有计时型动作填写 suggested_duration_seconds"
+            )
+        return self
 
 
 class FoodRecord(BaseModel):
@@ -44,13 +65,16 @@ class FoodRecord(BaseModel):
 
     food_id: str
     name: str
-    category: str
+    aliases: tuple[str, ...] = ()
+    category: FoodCategory
     kcal_per_100g: float = Field(ge=0)
     protein_per_100g: float = Field(ge=0)
     carbs_per_100g: float = Field(ge=0)
     fat_per_100g: float = Field(ge=0)
     excluded_for: tuple[DietaryRestrictionTag, ...] = ()
     suitable_cooking: tuple[CookingCondition, ...] = ()
+    # 成品菜/油炸食品的营养密度已含烹调用油，识图入账时不再额外拆分隐性用油
+    includes_cooking_oil: bool = False
 
 
 def _load_json_records[T: BaseModel](

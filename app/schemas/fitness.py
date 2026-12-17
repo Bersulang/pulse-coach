@@ -19,6 +19,8 @@ UserMode = Literal["casual", "standard", "pro"]
 TrainingLevel = Literal["novice", "intermediate", "advanced"]
 ConfidenceLevel = Literal["high", "medium", "baseline"]
 ImpactLevel = Literal["low", "medium", "high"]
+# 动作计量方式：reps=按次数，timed=按时长（平板支撑、静蹲、有氧器械等）
+ExerciseMeasure = Literal["reps", "timed"]
 CookingCondition = Literal["self_cook", "eat_out", "dorm_minimal"]
 MealType = Literal["breakfast", "lunch", "dinner", "snack"]
 
@@ -199,6 +201,12 @@ class ExerciseCandidate(BaseModel):
     exercise_id: str
     name: str
     primary_muscles: list[MuscleGroup] = Field(default_factory=list)
+    measure: ExerciseMeasure = Field(
+        default="reps", description="reps=只填次数；timed=只填 duration_seconds"
+    )
+    suggested_duration_seconds: int | None = Field(
+        default=None, description="计时型动作的建议每组时长（秒）"
+    )
 
 
 class FoodCandidate(BaseModel):

@@ -8,6 +8,7 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/push_up/0.jpg", "/exercises/push_up/1.jpg"],
     "cues": [
       "双手略宽于肩，手指自然张开稳定支撑",
@@ -29,6 +30,7 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/incline_push_up/0.jpg", "/exercises/incline_push_up/1.jpg"],
     "cues": [
       "双手稳固支撑在稳固高台边缘，与肩同宽略宽",
@@ -50,6 +52,7 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_bench_press/0.jpg", "/exercises/dumbbell_bench_press/1.jpg"],
     "cues": [
       "双脚稳踩地面，肩胛骨微收下沉贴紧卧推凳",
@@ -71,6 +74,7 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_floor_press/0.jpg", "/exercises/dumbbell_floor_press/1.jpg"],
     "cues": [
       "仰卧屈膝双脚踩实地面，肩胛下沉稳定贴地",
@@ -91,6 +95,7 @@
     "primary_muscles": ["chest"],
     "secondary_muscles": ["triceps", "shoulders"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/barbell_bench_press/0.jpg", "/exercises/barbell_bench_press/1.jpg"],
     "cues": [
       "双脚踩实地面，臀部与上背紧贴凳面，肩胛骨收紧下沉",
@@ -112,6 +117,7 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["hamstrings", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/bodyweight_squat/0.jpg", "/exercises/bodyweight_squat/1.jpg"],
     "cues": [
       "双脚与肩同宽或略宽，脚尖自然微外展",
@@ -133,6 +139,7 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/goblet_squat/0.jpg", "/exercises/goblet_squat/1.jpg"],
     "cues": [
       "双手托住哑铃一端贴近胸前，手肘自然向下收拢",
@@ -153,6 +160,7 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["hamstrings", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/barbell_back_squat/0.jpg", "/exercises/barbell_back_squat/1.jpg"],
     "cues": [
       "杠铃稳放于斜方肌上沿而非颈椎骨，双手紧握收紧上背",
@@ -174,6 +182,7 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["calves"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/jump_squat/0.jpg", "/exercises/jump_squat/1.jpg"],
     "cues": [
       "下蹲蓄力时保持脊柱中立、双臂自然向后摆动",
@@ -194,6 +203,7 @@
     "primary_muscles": ["glutes"],
     "secondary_muscles": ["hamstrings", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/glute_bridge/0.jpg", "/exercises/glute_bridge/1.jpg"],
     "cues": [
       "仰卧屈膝双脚与髋同宽，脚跟靠近臀部适中距离",
@@ -214,6 +224,7 @@
     "primary_muscles": ["hamstrings", "glutes"],
     "secondary_muscles": ["back"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_rdl/0.jpg", "/exercises/dumbbell_rdl/1.jpg"],
     "cues": [
       "双膝微屈锁定角度，哑铃紧贴大腿前侧顺腿下移",
@@ -235,6 +246,7 @@
     "primary_muscles": ["hamstrings", "glutes", "back"],
     "secondary_muscles": ["quads", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/barbell_deadlift/0.jpg", "/exercises/barbell_deadlift/1.jpg"],
     "cues": [
       "双脚与髋同宽，杠铃贴近胫骨正上方足中位置",
@@ -256,6 +268,7 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_one_arm_row/0.jpg", "/exercises/dumbbell_one_arm_row/1.jpg"],
     "cues": [
       "支撑手稳固撑住支撑面，背部保持平直不塌腰",
@@ -276,6 +289,7 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps", "shoulders"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/band_seated_row/0.jpg", "/exercises/band_seated_row/1.jpg"],
     "cues": [
       "坐姿挺胸收腹，弹力带稳固绕过双脚足中",
@@ -296,6 +310,7 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/pull_up/0.jpg", "/exercises/pull_up/1.jpg"],
     "cues": [
       "正握单杠略宽于肩，启动前先主动下沉肩胛骨",
@@ -316,6 +331,7 @@
     "primary_muscles": ["back"],
     "secondary_muscles": ["biceps"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/lat_pulldown/0.jpg", "/exercises/lat_pulldown/1.jpg"],
     "cues": [
       "大腿压紧固定垫，躯干保持微微后倾且稳定不动",
@@ -336,6 +352,7 @@
     "primary_muscles": ["back", "shoulders"],
     "secondary_muscles": ["core"],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/prone_y_t_w/0.jpg", "/exercises/prone_y_t_w/1.jpg"],
     "cues": [
       "俯卧于垫面，额头微离地，颈部保持自然延长不抬头",
@@ -356,6 +373,7 @@
     "primary_muscles": ["shoulders"],
     "secondary_muscles": ["triceps", "core"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_overhead_press/0.jpg", "/exercises/dumbbell_overhead_press/1.jpg"],
     "cues": [
       "核心与臀部收紧，肋骨下沉避免腰椎过度反弓",
@@ -376,6 +394,7 @@
     "primary_muscles": ["shoulders"],
     "secondary_muscles": [],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_lateral_raise/0.jpg", "/exercises/dumbbell_lateral_raise/1.jpg"],
     "cues": [
       "站姿微倾，双肩下沉，手肘保持微屈角度固定",
@@ -396,6 +415,7 @@
     "primary_muscles": ["biceps"],
     "secondary_muscles": [],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/dumbbell_bicep_curl/0.jpg", "/exercises/dumbbell_bicep_curl/1.jpg"],
     "cues": [
       "大臂贴近躯干两侧固定，手腕保持中立不勾腕",
@@ -416,6 +436,7 @@
     "primary_muscles": ["triceps"],
     "secondary_muscles": [],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/cable_tricep_pushdown/0.jpg", "/exercises/cable_tricep_pushdown/1.jpg"],
     "cues": [
       "站稳微俯身，大臂夹紧躯干两侧且手肘位置保持固定",
@@ -436,6 +457,7 @@
     "primary_muscles": ["core"],
     "secondary_muscles": [],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/dead_bug/0.jpg", "/exercises/dead_bug/1.jpg"],
     "cues": [
       "仰卧屈髋屈膝呈 90 度，下背轻压垫面不留明显空隙",
@@ -456,6 +478,7 @@
     "primary_muscles": ["core", "glutes"],
     "secondary_muscles": ["back"],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/bird_dog/0.jpg", "/exercises/bird_dog/1.jpg"],
     "cues": [
       "四足跪姿，双手在肩正下方、双膝在髋正下方",
@@ -476,6 +499,8 @@
     "primary_muscles": ["core"],
     "secondary_muscles": ["shoulders"],
     "is_compound": false,
+    "measure": "timed",
+    "suggested_duration_seconds": 30,
     "demo_images": ["/exercises/plank/0.jpg", "/exercises/plank/1.jpg"],
     "cues": [
       "前臂撑地、手肘位于肩正下方，双手不紧扣借力",
@@ -497,6 +522,8 @@
     "primary_muscles": ["quads"],
     "secondary_muscles": ["glutes"],
     "is_compound": false,
+    "measure": "timed",
+    "suggested_duration_seconds": 30,
     "demo_images": ["/exercises/wall_sit/0.jpg", "/exercises/wall_sit/1.jpg"],
     "cues": [
       "上背与后脑稳贴墙面，双脚与肩同宽向前迈出适中距离",
@@ -517,6 +544,7 @@
     "primary_muscles": ["calves"],
     "secondary_muscles": [],
     "is_compound": false,
+    "measure": "reps",
     "demo_images": ["/exercises/standing_calf_raise/0.jpg", "/exercises/standing_calf_raise/1.jpg"],
     "cues": [
       "双脚与髋同宽站稳，可轻扶墙面保持平衡",
@@ -537,6 +565,8 @@
     "primary_muscles": ["quads", "glutes"],
     "secondary_muscles": ["calves"],
     "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 600,
     "demo_images": ["/exercises/brisk_incline_walk/0.jpg", "/exercises/brisk_incline_walk/1.jpg"],
     "cues": [
       "上身自然挺直微前倾，双臂配合步频自然摆动",
@@ -557,6 +587,7 @@
     "primary_muscles": ["quads", "chest"],
     "secondary_muscles": ["core", "shoulders"],
     "is_compound": true,
+    "measure": "reps",
     "demo_images": ["/exercises/burpee/0.jpg", "/exercises/burpee/1.jpg"],
     "cues": [
       "下蹲双手稳撑肩下方，向后收腿呈平板支撑时收紧核心不塌腰",
@@ -566,6 +597,1257 @@
     "common_mistakes": [
       "后撑瞬间塌腰下坠冲击腰部",
       "落地僵硬未缓冲导致膝踝冲击过大"
+    ]
+  },
+  {
+    "exercise_id": "knee_push_up",
+    "name": "跪姿俯卧撑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["wrist_pain"],
+    "primary_muscles": ["chest"],
+    "secondary_muscles": ["triceps", "shoulders"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双膝着地并在膝下垫软物，双手略宽于肩",
+      "从头到膝保持一条直线，收紧腹部与臀部",
+      "胸口下放接近地面后匀速推起"
+    ],
+    "common_mistakes": [
+      "臀部高翘只做半程",
+      "塌腰导致腰部代偿"
+    ]
+  },
+  {
+    "exercise_id": "decline_push_up",
+    "name": "下斜俯卧撑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "wrist_pain", "neck_strain"],
+    "primary_muscles": ["chest", "shoulders"],
+    "secondary_muscles": ["triceps", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双脚放在稳固的矮凳或床沿上，双手撑地略宽于肩",
+      "全程收紧核心，避免腰部下塌",
+      "下放时手肘与躯干约 45 度，推起时呼气"
+    ],
+    "common_mistakes": [
+      "支撑物过高导致肩部压力过大",
+      "低头或仰头使颈部紧张"
+    ]
+  },
+  {
+    "exercise_id": "diamond_push_up",
+    "name": "窄距俯卧撑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["wrist_pain", "elbow_tendinitis", "shoulder_impingement"],
+    "primary_muscles": ["triceps", "chest"],
+    "secondary_muscles": ["shoulders", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双手在胸口下方靠拢，拇指与食指可相对",
+      "手肘贴近身体向后弯曲下放",
+      "推起时感受上臂后侧发力"
+    ],
+    "common_mistakes": [
+      "手肘外展变成普通俯卧撑",
+      "下放过快冲击腕部"
+    ]
+  },
+  {
+    "exercise_id": "incline_dumbbell_press",
+    "name": "上斜哑铃卧推",
+    "required_equipment": ["dumbbell", "bench"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "wrist_pain"],
+    "primary_muscles": ["chest", "shoulders"],
+    "secondary_muscles": ["triceps"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "卧推凳调至约 30 度，肩胛骨后收下沉",
+      "哑铃下放至胸上部两侧，小臂保持垂直",
+      "沿轻微弧线推起，顶部不锁死手肘"
+    ],
+    "common_mistakes": [
+      "凳面角度过大变成推肩",
+      "腰部大幅拱起借力"
+    ]
+  },
+  {
+    "exercise_id": "dumbbell_fly",
+    "name": "哑铃平板飞鸟",
+    "required_equipment": ["dumbbell", "bench"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["chest"],
+    "secondary_muscles": ["shoulders"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "手肘保持微屈固定角度，像抱大树一样打开",
+      "下放到胸部有拉伸感即可，不追求过低",
+      "用胸部发力把哑铃沿弧线合拢"
+    ],
+    "common_mistakes": [
+      "手肘伸直增加肘关节压力",
+      "下放过深牵拉肩前侧"
+    ]
+  },
+  {
+    "exercise_id": "machine_chest_press",
+    "name": "器械坐姿推胸",
+    "required_equipment": ["gym_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["chest"],
+    "secondary_muscles": ["triceps", "shoulders"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "调节座椅让把手与胸部中下部齐平",
+      "背部贴紧靠垫，肩胛骨稳定",
+      "推出时呼气，回放时控制节奏"
+    ],
+    "common_mistakes": [
+      "座椅过低导致耸肩",
+      "回放过快让配重片撞击"
+    ]
+  },
+  {
+    "exercise_id": "cable_crossover",
+    "name": "绳索夹胸",
+    "required_equipment": ["cable_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["chest"],
+    "secondary_muscles": ["shoulders"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "站成弓步，身体略前倾，手肘微屈",
+      "双手沿弧线向身体前下方合拢",
+      "顶峰停顿收紧胸部后缓慢还原"
+    ],
+    "common_mistakes": [
+      "用手臂弯曲代替胸部发力",
+      "还原时肩部被拉到过度后伸"
+    ]
+  },
+  {
+    "exercise_id": "band_chest_press",
+    "name": "弹力带站姿推胸",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["chest"],
+    "secondary_muscles": ["triceps", "shoulders"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "弹力带固定在身后与胸同高的位置",
+      "弓步站稳，双手从胸前向前推出",
+      "回收时保持张力，不让弹力带完全放松"
+    ],
+    "common_mistakes": [
+      "弹力带固定点不牢",
+      "身体前倾借体重推"
+    ]
+  },
+  {
+    "exercise_id": "bench_dip",
+    "name": "凳上臂屈伸",
+    "required_equipment": ["bench"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "wrist_pain", "elbow_tendinitis"],
+    "primary_muscles": ["triceps"],
+    "secondary_muscles": ["chest", "shoulders"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双手撑在凳边与肩同宽，臀部贴近凳面",
+      "屈肘下放至上臂约与地面平行",
+      "用手臂后侧发力把身体推起"
+    ],
+    "common_mistakes": [
+      "下放过深引起肩前侧疼痛",
+      "臀部远离凳子增加肩部压力"
+    ]
+  },
+  {
+    "exercise_id": "barbell_row",
+    "name": "杠铃俯身划船",
+    "required_equipment": ["barbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["back"],
+    "secondary_muscles": ["biceps", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "屈髋屈膝俯身约 45 度，背部挺直",
+      "杠铃沿大腿拉向下腹部，肩胛骨后收",
+      "下放时控制，保持躯干角度不变"
+    ],
+    "common_mistakes": [
+      "弓背圆肩增加腰椎压力",
+      "起身借惯性甩杠铃"
+    ]
+  },
+  {
+    "exercise_id": "seated_cable_row",
+    "name": "坐姿绳索划船",
+    "required_equipment": ["cable_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["back"],
+    "secondary_muscles": ["biceps"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "坐稳后膝盖微屈，躯干保持直立",
+      "先沉肩后收肩胛骨，再把手柄拉向腹部",
+      "还原时手臂伸直但不让上背弓起"
+    ],
+    "common_mistakes": [
+      "身体大幅前后摆动借力",
+      "耸肩拉动导致颈部紧张"
+    ]
+  },
+  {
+    "exercise_id": "chin_up",
+    "name": "反握引体向上",
+    "required_equipment": ["pull_up_bar"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "elbow_tendinitis"],
+    "primary_muscles": ["back", "biceps"],
+    "secondary_muscles": ["core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "掌心朝向自己，握距与肩同宽",
+      "先沉肩启动，再屈肘把胸口拉向单杠",
+      "下放到手臂接近伸直，全程控制"
+    ],
+    "common_mistakes": [
+      "踢腿摆动借力",
+      "只做半程不完全下放"
+    ]
+  },
+  {
+    "exercise_id": "band_assisted_pull_up",
+    "name": "弹力带辅助引体向上",
+    "required_equipment": ["pull_up_bar", "resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["back"],
+    "secondary_muscles": ["biceps"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "弹力带套在单杠上，单膝或双脚踩入带内",
+      "沉肩后拉起身体，下巴过杠",
+      "下放时控制速度，感受背部拉伸"
+    ],
+    "common_mistakes": [
+      "弹力带未套牢存在弹脱风险",
+      "完全依赖弹力带反弹"
+    ]
+  },
+  {
+    "exercise_id": "superman",
+    "name": "俯卧超人起",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain", "neck_strain"],
+    "primary_muscles": ["back", "glutes"],
+    "secondary_muscles": ["hamstrings"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "俯卧在垫上，双臂向前伸直",
+      "同时抬起手臂、胸口与双腿，离地即可",
+      "顶端停顿 1–2 秒后缓慢放下"
+    ],
+    "common_mistakes": [
+      "抬得过高使腰椎过度后伸",
+      "仰头导致颈部压力"
+    ]
+  },
+  {
+    "exercise_id": "band_pull_apart",
+    "name": "弹力带水平拉开",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["shoulders", "back"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "双手与肩同宽握住弹力带，手臂前平举",
+      "肩胛骨后收，把弹力带向两侧拉开至胸前",
+      "缓慢回到起始位置，保持张力"
+    ],
+    "common_mistakes": [
+      "耸肩代偿",
+      "手肘弯曲减小阻力"
+    ]
+  },
+  {
+    "exercise_id": "face_pull",
+    "name": "绳索面拉",
+    "required_equipment": ["cable_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["shoulders", "back"],
+    "secondary_muscles": ["biceps"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "绳索高度略高于头部，双手对握绳头",
+      "把绳头拉向面部两侧，手肘向外向后",
+      "顶端外旋肩部并停顿后还原"
+    ],
+    "common_mistakes": [
+      "重量过大导致身体后仰",
+      "拉到下巴变成划船"
+    ]
+  },
+  {
+    "exercise_id": "dumbbell_reverse_fly",
+    "name": "哑铃俯身反向飞鸟",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["shoulders", "back"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "屈髋俯身，背部挺直，双手持轻哑铃自然下垂",
+      "手肘微屈，向两侧抬起至与身体平齐",
+      "顶端收紧上背部后缓慢下放"
+    ],
+    "common_mistakes": [
+      "重量过大甩动躯干",
+      "弓背增加下背压力"
+    ]
+  },
+  {
+    "exercise_id": "kettlebell_swing",
+    "name": "壶铃摆荡",
+    "required_equipment": ["kettlebell"],
+    "impact_level": "medium",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["glutes", "hamstrings"],
+    "secondary_muscles": ["core", "back"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双脚略宽于肩，屈髋把壶铃摆到两腿之间",
+      "臀部向前爆发伸髋，把壶铃荡至胸口高度",
+      "手臂只负责引导，力量来自髋部"
+    ],
+    "common_mistakes": [
+      "用下蹲代替屈髋",
+      "用手臂把壶铃抬起"
+    ]
+  },
+  {
+    "exercise_id": "kettlebell_deadlift",
+    "name": "壶铃硬拉",
+    "required_equipment": ["kettlebell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["hamstrings", "glutes"],
+    "secondary_muscles": ["back", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "壶铃放在两脚中间，屈髋屈膝握住把手",
+      "背部挺直、核心收紧，伸髋伸膝站起",
+      "下放时臀部向后推，壶铃沿身体轨迹落下"
+    ],
+    "common_mistakes": [
+      "弓背提起壶铃",
+      "站直后过度后仰"
+    ]
+  },
+  {
+    "exercise_id": "pike_push_up",
+    "name": "屈体俯卧撑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "wrist_pain", "neck_strain"],
+    "primary_muscles": ["shoulders"],
+    "secondary_muscles": ["triceps"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "臀部抬高，身体呈倒 V 形",
+      "屈肘让头顶向双手前方地面下放",
+      "推起时用肩部发力回到起始位置"
+    ],
+    "common_mistakes": [
+      "臀部下沉变成普通俯卧撑",
+      "头部触地冲击颈部"
+    ]
+  },
+  {
+    "exercise_id": "arnold_press",
+    "name": "阿诺德推举",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["shoulders"],
+    "secondary_muscles": ["triceps"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "坐姿或站姿，哑铃在胸前掌心朝向自己",
+      "推起过程中旋转手腕至掌心朝前",
+      "下放时反向旋转回到起始位置"
+    ],
+    "common_mistakes": [
+      "腰部后仰借力",
+      "旋转过快失去控制"
+    ]
+  },
+  {
+    "exercise_id": "dumbbell_front_raise",
+    "name": "哑铃前平举",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["shoulders"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "站直核心收紧，双手持哑铃放在大腿前",
+      "手肘微屈，向前抬起至与肩同高",
+      "缓慢放下，不借助身体摆动"
+    ],
+    "common_mistakes": [
+      "抬得过高超过肩部",
+      "身体前后晃动借力"
+    ]
+  },
+  {
+    "exercise_id": "band_lateral_raise",
+    "name": "弹力带侧平举",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["shoulders"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "双脚踩住弹力带中段，双手握两端",
+      "手肘微屈向两侧抬起至肩高",
+      "顶端略停顿后缓慢放下"
+    ],
+    "common_mistakes": [
+      "耸肩把斜方肌带进来",
+      "抬起速度过快"
+    ]
+  },
+  {
+    "exercise_id": "machine_shoulder_press",
+    "name": "器械坐姿推肩",
+    "required_equipment": ["gym_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["shoulders"],
+    "secondary_muscles": ["triceps"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "调节座椅让把手位于肩部高度",
+      "背部贴紧靠背，核心收紧",
+      "向上推至手臂接近伸直，控制下放"
+    ],
+    "common_mistakes": [
+      "座椅过高导致活动范围不足",
+      "腰部离开靠背借力"
+    ]
+  },
+  {
+    "exercise_id": "hammer_curl",
+    "name": "哑铃锤式弯举",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["elbow_tendinitis"],
+    "primary_muscles": ["biceps"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "掌心相对握住哑铃，上臂贴近身体",
+      "屈肘把哑铃举到肩前",
+      "缓慢下放至手臂接近伸直"
+    ],
+    "common_mistakes": [
+      "上臂前后摆动",
+      "身体后仰借力"
+    ]
+  },
+  {
+    "exercise_id": "band_bicep_curl",
+    "name": "弹力带弯举",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["elbow_tendinitis"],
+    "primary_muscles": ["biceps"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "双脚踩住弹力带，掌心朝前握住两端",
+      "上臂固定，屈肘向上弯举",
+      "顶端收紧后慢慢放下"
+    ],
+    "common_mistakes": [
+      "手肘向前移动",
+      "下放时放松弹力带张力"
+    ]
+  },
+  {
+    "exercise_id": "barbell_curl",
+    "name": "杠铃弯举",
+    "required_equipment": ["barbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["wrist_pain", "elbow_tendinitis"],
+    "primary_muscles": ["biceps"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "双手与肩同宽反握杠铃，上臂贴近躯干",
+      "屈肘弯举到胸前，手腕保持中立",
+      "控制下放，避免甩动"
+    ],
+    "common_mistakes": [
+      "腰部后仰借力",
+      "手腕过度弯曲"
+    ]
+  },
+  {
+    "exercise_id": "dumbbell_overhead_tricep_extension",
+    "name": "哑铃颈后臂屈伸",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "elbow_tendinitis"],
+    "primary_muscles": ["triceps"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "双手托住一只哑铃举过头顶",
+      "上臂固定靠近头部，屈肘把哑铃下放到脑后",
+      "伸肘把哑铃推回头顶"
+    ],
+    "common_mistakes": [
+      "上臂向两侧大幅打开",
+      "腰部过度后仰"
+    ]
+  },
+  {
+    "exercise_id": "dumbbell_kickback",
+    "name": "哑铃俯身臂屈伸",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["elbow_tendinitis"],
+    "primary_muscles": ["triceps"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "屈髋俯身，上臂贴近身体并与地面平行",
+      "伸肘把哑铃向后推直",
+      "顶端收紧手臂后侧，再缓慢还原"
+    ],
+    "common_mistakes": [
+      "上臂随动作上下摆动",
+      "用甩动代替发力"
+    ]
+  },
+  {
+    "exercise_id": "reverse_lunge",
+    "name": "后撤步弓步蹲",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "站直后一条腿向后迈一大步",
+      "下蹲至前后膝约 90 度，前膝与脚尖同向",
+      "前脚发力蹬地回到站姿"
+    ],
+    "common_mistakes": [
+      "前膝内扣",
+      "上身过度前倾"
+    ]
+  },
+  {
+    "exercise_id": "split_squat",
+    "name": "原地分腿蹲",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "前后分腿站立，双脚间距约一步",
+      "垂直下蹲至后膝接近地面",
+      "用前腿发力站起，躯干保持直立"
+    ],
+    "common_mistakes": [
+      "前脚跟离地",
+      "步幅过窄导致膝盖过度前移"
+    ]
+  },
+  {
+    "exercise_id": "dumbbell_lunge",
+    "name": "哑铃箭步蹲",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain", "ankle_instability"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双手持哑铃自然下垂，向前迈出一步",
+      "下蹲至前后膝约 90 度",
+      "前脚蹬地收回，换腿交替"
+    ],
+    "common_mistakes": [
+      "迈步过小使膝盖受压",
+      "身体左右摇晃"
+    ]
+  },
+  {
+    "exercise_id": "bulgarian_split_squat",
+    "name": "保加利亚分腿蹲",
+    "required_equipment": ["bench"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain", "ankle_instability"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "后脚脚背搭在凳上，前脚向前约一大步",
+      "垂直下蹲至前大腿接近平行地面",
+      "前脚全脚掌发力站起"
+    ],
+    "common_mistakes": [
+      "前脚离凳太近导致膝盖压力大",
+      "骨盆旋转失去平衡"
+    ]
+  },
+  {
+    "exercise_id": "step_up",
+    "name": "登阶",
+    "required_equipment": ["bench"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings", "calves"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "面对稳固的凳子或台阶，一脚整脚踩上",
+      "用踩上的腿发力把身体带上去",
+      "控制速度下放，换腿重复"
+    ],
+    "common_mistakes": [
+      "后脚蹬地借力",
+      "台阶过高导致膝盖不适"
+    ]
+  },
+  {
+    "exercise_id": "sumo_squat",
+    "name": "哑铃相扑深蹲",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "双脚宽站脚尖外开，双手持一只哑铃于身前",
+      "膝盖朝脚尖方向打开下蹲",
+      "臀部发力站起，顶端收紧"
+    ],
+    "common_mistakes": [
+      "膝盖内扣",
+      "弯腰低头"
+    ]
+  },
+  {
+    "exercise_id": "leg_press",
+    "name": "器械腿举",
+    "required_equipment": ["gym_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain"],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "背部与臀部贴紧靠垫，双脚与肩同宽踩在踏板中部",
+      "屈膝下放至约 90 度",
+      "推起时膝盖不要完全锁死"
+    ],
+    "common_mistakes": [
+      "下放过深使臀部离开靠垫",
+      "推起时锁死膝关节"
+    ]
+  },
+  {
+    "exercise_id": "leg_extension",
+    "name": "器械腿屈伸",
+    "required_equipment": ["gym_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["knee_pain"],
+    "primary_muscles": ["quads"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "调节靠背让膝盖与器械转轴对齐",
+      "伸膝把滚轴抬起至腿接近伸直",
+      "顶端停顿后缓慢放下"
+    ],
+    "common_mistakes": [
+      "重量过大甩腿",
+      "臀部离开座椅"
+    ]
+  },
+  {
+    "exercise_id": "lying_leg_curl",
+    "name": "器械俯卧腿弯举",
+    "required_equipment": ["gym_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["hamstrings"],
+    "secondary_muscles": ["calves"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "俯卧在器械上，滚轴压在脚踝上方",
+      "屈膝把滚轴向臀部方向勾起",
+      "缓慢放下，全程保持髋部贴垫"
+    ],
+    "common_mistakes": [
+      "髋部翘起借力",
+      "下放过快失去控制"
+    ]
+  },
+  {
+    "exercise_id": "single_leg_glute_bridge",
+    "name": "单腿臀桥",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["glutes"],
+    "secondary_muscles": ["hamstrings", "core"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "仰卧屈膝，一条腿伸直抬起",
+      "支撑脚踩地发力把臀部顶起",
+      "顶端收紧臀部停顿后放下"
+    ],
+    "common_mistakes": [
+      "骨盆一侧下沉",
+      "用腰部代替臀部发力"
+    ]
+  },
+  {
+    "exercise_id": "barbell_hip_thrust",
+    "name": "杠铃臀推",
+    "required_equipment": ["barbell", "bench"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["glutes"],
+    "secondary_muscles": ["hamstrings"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "上背靠在凳边，杠铃放在髋部并垫软垫",
+      "双脚踩地，伸髋把杠铃顶起至身体平直",
+      "顶端收紧臀部，下巴微收"
+    ],
+    "common_mistakes": [
+      "顶端腰部过度后伸",
+      "双脚离身体过远变成腿后侧发力"
+    ]
+  },
+  {
+    "exercise_id": "band_clamshell",
+    "name": "弹力带蚌式开合",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["glutes"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "侧卧屈膝约 45 度，弹力带套在膝盖上方",
+      "双脚并拢，上方膝盖向上打开",
+      "骨盆保持稳定，缓慢合拢"
+    ],
+    "common_mistakes": [
+      "骨盆向后翻转",
+      "动作速度过快"
+    ]
+  },
+  {
+    "exercise_id": "band_lateral_walk",
+    "name": "弹力带侧向行走",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["glutes"],
+    "secondary_muscles": ["quads"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "弹力带套在膝盖上方或脚踝，半蹲站姿",
+      "向侧面迈步，保持弹力带张力",
+      "躯干稳定不左右摇摆"
+    ],
+    "common_mistakes": [
+      "站得过直减少臀部发力",
+      "膝盖内扣"
+    ]
+  },
+  {
+    "exercise_id": "single_leg_rdl",
+    "name": "哑铃单腿罗马尼亚硬拉",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain", "ankle_instability"],
+    "primary_muscles": ["hamstrings", "glutes"],
+    "secondary_muscles": ["core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "单腿站立，支撑腿膝盖微屈",
+      "屈髋俯身，另一条腿向后伸直保持一条直线",
+      "臀部发力回到站姿"
+    ],
+    "common_mistakes": [
+      "弓背向下够哑铃",
+      "骨盆向一侧翻转"
+    ]
+  },
+  {
+    "exercise_id": "single_leg_calf_raise",
+    "name": "单腿提踵",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["ankle_instability"],
+    "primary_muscles": ["calves"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "单脚站在台阶边缘，手扶墙保持平衡",
+      "脚跟下放感受小腿拉伸",
+      "用前脚掌发力抬起至最高点"
+    ],
+    "common_mistakes": [
+      "身体前后晃动",
+      "动作幅度过小"
+    ]
+  },
+  {
+    "exercise_id": "skater_jump",
+    "name": "滑冰跳",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "high",
+    "contraindicated_injuries": ["knee_pain", "ankle_instability"],
+    "primary_muscles": ["glutes", "quads"],
+    "secondary_muscles": ["calves", "core"],
+    "is_compound": true,
+    "measure": "reps",
+    "cues": [
+      "单腿向侧面跳出，另一腿落地后在身后交叉",
+      "落地时屈膝缓冲，保持平衡",
+      "左右连续交替跳跃"
+    ],
+    "common_mistakes": [
+      "落地膝盖内扣",
+      "落地过硬没有缓冲"
+    ]
+  },
+  {
+    "exercise_id": "side_plank",
+    "name": "侧平板支撑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": ["glutes", "shoulders"],
+    "is_compound": false,
+    "measure": "timed",
+    "suggested_duration_seconds": 20,
+    "cues": [
+      "前臂撑地，手肘位于肩部正下方",
+      "髋部抬起，从头到脚保持一条直线",
+      "均匀呼吸，坚持到时间后换边"
+    ],
+    "common_mistakes": [
+      "髋部下沉",
+      "身体向前或向后翻转"
+    ]
+  },
+  {
+    "exercise_id": "crunch",
+    "name": "卷腹",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["neck_strain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "仰卧屈膝，双手轻放耳侧或交叉于胸前",
+      "呼气卷起上背，肩胛骨离地即可",
+      "缓慢放下，保持腹部张力"
+    ],
+    "common_mistakes": [
+      "双手抱头用力拉颈部",
+      "完全坐起变成仰卧起坐"
+    ]
+  },
+  {
+    "exercise_id": "reverse_crunch",
+    "name": "反向卷腹",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "仰卧，双腿屈膝抬起，双手放在身体两侧",
+      "用下腹发力把骨盆卷离地面",
+      "缓慢放下，不让双脚落地"
+    ],
+    "common_mistakes": [
+      "甩腿借惯性",
+      "放下过快导致腰部拱起"
+    ]
+  },
+  {
+    "exercise_id": "hollow_body_hold",
+    "name": "空心支撑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain", "neck_strain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "timed",
+    "suggested_duration_seconds": 20,
+    "cues": [
+      "仰卧，下背部紧贴地面",
+      "双臂与双腿伸直离地，身体呈浅香蕉形",
+      "保持呼吸，下背始终不离地"
+    ],
+    "common_mistakes": [
+      "下背拱起离开地面",
+      "憋气导致血压升高"
+    ]
+  },
+  {
+    "exercise_id": "russian_twist",
+    "name": "俄罗斯转体",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "坐姿屈膝，上身后倾约 45 度",
+      "双手合拢，左右转动躯干",
+      "转动来自躯干而不是只摆手臂"
+    ],
+    "common_mistakes": [
+      "弓背塌腰",
+      "动作过快失去控制"
+    ]
+  },
+  {
+    "exercise_id": "bicycle_crunch",
+    "name": "交替触膝卷腹",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["neck_strain", "lower_back_pain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "仰卧，双手轻放耳侧，双腿抬起",
+      "对侧手肘与膝盖靠近，另一腿向前伸",
+      "左右交替，节奏均匀"
+    ],
+    "common_mistakes": [
+      "拉扯颈部",
+      "只动手肘不转动躯干"
+    ]
+  },
+  {
+    "exercise_id": "pallof_press",
+    "name": "弹力带抗旋转推",
+    "required_equipment": ["resistance_band"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["core"],
+    "secondary_muscles": ["shoulders"],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "弹力带固定在体侧与胸同高，侧身站立",
+      "双手握带置于胸前，向前推直",
+      "保持躯干不被拉动旋转，再收回"
+    ],
+    "common_mistakes": [
+      "身体随弹力带转动",
+      "耸肩代偿"
+    ]
+  },
+  {
+    "exercise_id": "hanging_knee_raise",
+    "name": "悬垂屈膝举腿",
+    "required_equipment": ["pull_up_bar"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["shoulder_impingement", "lower_back_pain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": [],
+    "is_compound": false,
+    "measure": "reps",
+    "cues": [
+      "双手握杠悬垂，肩部微收避免松垮",
+      "收腹把膝盖抬向胸口",
+      "缓慢放下，避免身体摆动"
+    ],
+    "common_mistakes": [
+      "甩腿借惯性",
+      "肩部完全放松悬挂"
+    ]
+  },
+  {
+    "exercise_id": "farmer_walk",
+    "name": "农夫行走",
+    "required_equipment": ["dumbbell"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["core"],
+    "secondary_muscles": ["back", "shoulders"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 40,
+    "cues": [
+      "双手各持一只较重哑铃，站直挺胸",
+      "收紧核心小步向前行走",
+      "保持肩部下沉，身体不左右摇晃"
+    ],
+    "common_mistakes": [
+      "耸肩含胸",
+      "步子过大导致身体摇晃"
+    ]
+  },
+  {
+    "exercise_id": "bear_crawl",
+    "name": "熊爬",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "medium",
+    "contraindicated_injuries": ["wrist_pain"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": ["shoulders", "quads"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 30,
+    "cues": [
+      "四肢着地，膝盖离地约一拳高",
+      "对侧手脚同时向前小步移动",
+      "背部保持平直，髋部不抬高"
+    ],
+    "common_mistakes": [
+      "臀部抬得过高",
+      "移动时身体左右晃动"
+    ]
+  },
+  {
+    "exercise_id": "mountain_climber",
+    "name": "登山跑",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "medium",
+    "contraindicated_injuries": ["wrist_pain", "shoulder_impingement"],
+    "primary_muscles": ["core"],
+    "secondary_muscles": ["shoulders", "quads"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 30,
+    "cues": [
+      "高位俯卧撑姿势，双手位于肩部正下方",
+      "交替将膝盖快速收向胸口",
+      "保持髋部稳定，不上下起伏"
+    ],
+    "common_mistakes": [
+      "臀部抬得过高",
+      "肩部超过手腕前方过多"
+    ]
+  },
+  {
+    "exercise_id": "jumping_jacks",
+    "name": "开合跳",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "medium",
+    "contraindicated_injuries": ["knee_pain", "ankle_instability"],
+    "primary_muscles": ["calves"],
+    "secondary_muscles": ["quads", "shoulders"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 30,
+    "cues": [
+      "双脚并拢站立，双臂放在体侧",
+      "跳起时双脚分开、双臂举过头顶",
+      "用前脚掌轻盈落地，节奏连贯"
+    ],
+    "common_mistakes": [
+      "脚跟重重落地",
+      "膝盖锁死缺少缓冲"
+    ]
+  },
+  {
+    "exercise_id": "high_knees",
+    "name": "原地高抬腿",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "high",
+    "contraindicated_injuries": ["knee_pain", "ankle_instability"],
+    "primary_muscles": ["quads"],
+    "secondary_muscles": ["core", "calves"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 30,
+    "cues": [
+      "站直后交替快速抬膝至髋部高度",
+      "双臂配合摆动",
+      "前脚掌着地，保持上身直立"
+    ],
+    "common_mistakes": [
+      "上身后仰",
+      "抬腿高度不足"
+    ]
+  },
+  {
+    "exercise_id": "march_in_place",
+    "name": "原地踏步",
+    "required_equipment": ["bodyweight"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["quads"],
+    "secondary_muscles": ["calves", "core"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 300,
+    "cues": [
+      "站直后交替抬腿踏步，膝盖抬到舒适高度",
+      "双臂自然摆动，均匀呼吸",
+      "可逐步加快节奏提升心率"
+    ],
+    "common_mistakes": [
+      "含胸驼背",
+      "节奏忽快忽慢"
+    ]
+  },
+  {
+    "exercise_id": "stationary_bike",
+    "name": "固定单车",
+    "required_equipment": ["cardio_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["quads"],
+    "secondary_muscles": ["glutes", "calves"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 600,
+    "cues": [
+      "调节座椅让踩到最低点时膝盖微屈",
+      "保持上身放松，核心稳定",
+      "以能说话但略喘的强度匀速踩踏"
+    ],
+    "common_mistakes": [
+      "座椅过低导致膝盖压力大",
+      "阻力过大使身体左右扭动"
+    ]
+  },
+  {
+    "exercise_id": "elliptical",
+    "name": "椭圆机",
+    "required_equipment": ["cardio_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": [],
+    "primary_muscles": ["quads", "glutes"],
+    "secondary_muscles": ["hamstrings", "calves"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 600,
+    "cues": [
+      "双脚全脚掌踩稳踏板，双手轻握扶手",
+      "上身保持直立，用腿部推动踏板",
+      "保持匀速，强度以微喘为宜"
+    ],
+    "common_mistakes": [
+      "身体压在扶手上借力",
+      "踮脚只用前脚掌"
+    ]
+  },
+  {
+    "exercise_id": "rowing_machine",
+    "name": "划船机",
+    "required_equipment": ["cardio_machine"],
+    "impact_level": "low",
+    "contraindicated_injuries": ["lower_back_pain"],
+    "primary_muscles": ["back", "quads"],
+    "secondary_muscles": ["glutes", "biceps", "core"],
+    "is_compound": true,
+    "measure": "timed",
+    "suggested_duration_seconds": 600,
+    "cues": [
+      "发力顺序为蹬腿、后仰、拉手",
+      "回桨顺序为伸手、前倾、屈腿",
+      "全程背部挺直，节奏均匀"
+    ],
+    "common_mistakes": [
+      "先拉手臂后蹬腿",
+      "弓背圆肩"
     ]
   }
 ]

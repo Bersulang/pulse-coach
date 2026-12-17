@@ -58,14 +58,16 @@ _VISION_SYSTEM_PROMPT = """你是 Pulse-Coach 多模态饮食识别助手。
    准确读取产品名称、基准克重、能量数值与原始单位（kJ 或 kcal）、蛋白质、碳水、脂肪及实际摄入克重。
    严禁自行换算 kJ 与 kcal，必须原样输出原始单位，由后端代码精算。
 2. 若图片主体是成品餐盘，选择 scene_type="plated_meal"，
-   优先将可见食材映射到给定标准食物目录中的 food_id；
-   未命中目录时 food_id 置为 null 并填写 unmatched_name。
+   优先将可见食材映射到给定标准食物目录中的 food_id（名称或别名均可对应）；
+   目录中已有的成品菜（如宫保鸡丁、番茄炒蛋、黄焖鸡）整道映射为一条，不要再拆成原料；
+   米饭、馒头等主食与菜品分开列出。未命中目录时 food_id 置为 null 并填写 unmatched_name。
    同时估算克重（estimated_grams）与烹饪方式（steamed_boiled / stir_fried / braised_fried），
    不要单独输出烹调油条目（后端会根据烹饪方式自动拆分）。"""
 
 _ROUGH_TEXT_SYSTEM_PROMPT = """你是 Pulse-Coach 粗放饮食文本解析助手。
 请将用户的自然语言饮食描述拆解为结构化食材草案（RoughTextParseDraft）：
-1. 优先匹配给定标准食物目录中的 food_id；
+1. 优先匹配给定标准食物目录中的 food_id（名称或别名均可对应）；
+   目录中已有的成品菜整道映射为一条，不要再拆成原料；
    未命中目录时 food_id 置为 null 并填写 unmatched_name。
 2. 结合常见餐饮份量估算克重（estimated_grams）与烹饪方式
    （steamed_boiled / stir_fried / braised_fried）。
@@ -74,7 +76,11 @@ _ROUGH_TEXT_SYSTEM_PROMPT = """你是 Pulse-Coach 粗放饮食文本解析助手
 
 def _build_food_catalog_menu() -> str:
     """构建精简食物目录清单供 VLM/LLM 对齐 food_id。"""
-    return "\n".join(f"- {food.food_id}: {food.name}" for food in load_foods())
+    lines: list[str] = []
+    for food in load_foods():
+        alias_part = f"（又名：{'、'.join(food.aliases)}）" if food.aliases else ""
+        lines.append(f"- {food.food_id}: {food.name}{alias_part}")
+    return "\n".join(lines)
 
 
 def calculate_nutrition_label_preview(
@@ -175,10 +181,13 @@ def build_plated_meal_preview(
                 )
             )
             warnings.append(
-                f"菜品「{fallback_name}」未命中标准食物库，已按保守均值估算，请在滑块处按实际微调。"
+                f"菜品「{fallback_name}」未命中标准食物库，已按保守均值估算，"
+                "如与实际出入较大，可放弃后用文字补充描述重新记录。"
             )
 
-        oil_grams += _COOKING_OIL_GRAMS[draft.cooking_method]
+        # 成品菜的营养密度已含烹调用油，不再叠加隐性用油，避免重复计算
+        if record is None or not record.includes_cooking_oil:
+            oil_grams += _COOKING_OIL_GRAMS[draft.cooking_method]
 
     capped_oil = min(oil_grams, _MAX_AUTO_COOKING_OIL_GRAMS)
     if capped_oil > 0:
@@ -187,7 +196,7 @@ def build_plated_meal_preview(
         items.append(
             MealFoodEstimate(
                 food_id="olive_oil",
-                name="估算烹调油（可滑块微调）",
+                name="估算烹调油",
                 grams=round(capped_oil, 1),
                 calories=round(oil_record.kcal_per_100g * oil_scale, 1),
                 protein_g=round(oil_record.protein_per_100g * oil_scale, 1),

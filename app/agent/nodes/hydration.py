@@ -8,6 +8,7 @@ from app.schemas.fitness import (
     DailyWorkoutDraft,
     DietPlanDraft,
     EvidenceCitation,
+    ExerciseCandidate,
     ExerciseDraft,
     ExerciseItem,
     FoodCandidate,
@@ -18,6 +19,35 @@ from app.schemas.fitness import (
 )
 from app.tools.catalog import get_evidence_map, get_exercise_map
 from app.tools.filtering import compute_diet_totals
+
+_FALLBACK_COACH_NOTE = "保持动作全程可控，优先保证动作质量与关节无痛。"
+
+
+def _fallback_exercise_draft(
+    cand: ExerciseCandidate,
+    *,
+    sets: int,
+    reps_min: int,
+    reps_max: int,
+    rest: int,
+) -> ExerciseDraft:
+    """兜底模板单动作：计时型动作按建议时长填写，次数型动作按目标次数区间填写。"""
+    if cand.measure == "timed":
+        return ExerciseDraft(
+            exercise_id=cand.exercise_id,
+            sets=sets,
+            duration_seconds=cand.suggested_duration_seconds or 30,
+            rest_seconds=rest,
+            coach_note=_FALLBACK_COACH_NOTE,
+        )
+    return ExerciseDraft(
+        exercise_id=cand.exercise_id,
+        sets=sets,
+        reps_min=reps_min,
+        reps_max=reps_max,
+        rest_seconds=rest,
+        coach_note=_FALLBACK_COACH_NOTE,
+    )
 
 
 def _build_fallback_workout(state: PlanGenerationState) -> WorkoutPlanDraft:
@@ -76,26 +106,16 @@ def _build_fallback_workout(state: PlanGenerationState) -> WorkoutPlanDraft:
             for m in primaries:
                 muscle_sets[m] = muscle_sets.get(m, 0) + sets
             drafts.append(
-                ExerciseDraft(
-                    exercise_id=cand.exercise_id,
-                    sets=sets,
-                    reps_min=reps_min,
-                    reps_max=reps_max,
-                    rest_seconds=rest,
-                    coach_note="保持动作全程可控，优先保证动作质量与关节无痛。",
+                _fallback_exercise_draft(
+                    cand, sets=sets, reps_min=reps_min, reps_max=reps_max, rest=rest
                 )
             )
         if not drafts:
             # 极端窄池下至少保留 1 个最保守动作（2 组）
             cand = pool[i % len(pool)]
             drafts.append(
-                ExerciseDraft(
-                    exercise_id=cand.exercise_id,
-                    sets=2,
-                    reps_min=reps_min,
-                    reps_max=reps_max,
-                    rest_seconds=rest,
-                    coach_note="保持动作全程可控，优先保证动作质量与关节无痛。",
+                _fallback_exercise_draft(
+                    cand, sets=2, reps_min=reps_min, reps_max=reps_max, rest=rest
                 )
             )
         schedule.append(

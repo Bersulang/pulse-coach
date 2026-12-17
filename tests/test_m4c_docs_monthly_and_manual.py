@@ -314,14 +314,14 @@ class _FakeFeishuAdapter(FeishuChannelAdapter):
 
 
 # =============================================================================
-# 1. data/exercises.json：28 个动作全部具备 cues(2-4) 与 common_mistakes(1-3)
+# 1. data/exercises.json：全部动作具备 cues(2-4) 与 common_mistakes(1-3)
 # =============================================================================
 
 
 def test_m4c_exercises_catalog_cues_and_mistakes_coverage() -> None:
     load_exercises.cache_clear()
     exercises = load_exercises()
-    assert len(exercises) == 28
+    assert len(exercises) >= 80
     for ex in exercises:
         assert 2 <= len(ex.cues) <= 4, f"{ex.exercise_id} cues 数量不在 2..4 范围内"
         assert 1 <= len(ex.common_mistakes) <= 3, (
