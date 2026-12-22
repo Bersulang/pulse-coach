@@ -72,7 +72,7 @@ uv sync
 # 3) 启动本地 PostgreSQL 16 容器
 docker compose up -d --wait
 
-# 4) 执行 Alembic 数据库迁移（创建全部 10 张业务 SSOT 表与索引）
+# 4) 执行 Alembic 数据库迁移（创建全部 14 张业务表与索引）
 uv run alembic upgrade head
 
 # 5) 启动后端服务（Swagger 文档：http://127.0.0.1:8000/docs）
@@ -125,17 +125,19 @@ pulse-coach/
 │   └── heartbeat.yml              # 可选：外部定时心跳（仅部署在会休眠的平台时需要）
 ├── docs/
 │   ├── ARCHITECTURE.md            # 系统架构与工业级设计基线 (v2.0)
-│   ├── FEISHU_DEPLOY.md           # 零成本（$0/月）飞书自托管分步部署指南
+│   ├── FEISHU_DEPLOY.md           # 飞书自部署分步指南
+│   ├── FEISHU_NATIVE_DESIGN.md    # 飞书原生方案设计 (v3.0)
 │   └── diagrams/                  # 离线矢量 SVG 架构图与生成脚本
 ├── data/                          # 只读静态知识库（启动加载入内存并强校验）
 │   ├── exercises.json             # 精选动作库（器材/伤病/冲击受控标签）
 │   ├── foods.json                 # 常见食材营养表（含过敏原 excluded_for）
 │   └── evidence.json              # 权威运动科学/营养学循证条目（真实 DOI）
-├── alembic/                       # PostgreSQL 迁移脚本（0001 核心 9 表 + 0002 长期记忆表）
+├── alembic/                       # PostgreSQL 迁移脚本（14 张业务表的完整演进）
 ├── app/
 │   ├── main.py                    # FastAPI 入口、Postgres Checkpointer 与飞书长连接生命周期
 │   ├── common/                    # 全局异常拦截、HMAC Bearer 鉴权、BYOK SSRF 护栏、图片校验
 │   ├── core/                      # 配置、多模型路由、ORM、仓储、主动心跳引擎
+│   ├── projections/               # 飞书投影层（训练本 / 日历 / 置顶 / 云文档）与 Outbox Worker
 │   ├── channels/                  # 渠道适配层（通用 CoachCard + 飞书 WS/Card 2.0 适配器）
 │   ├── schemas/                   # 受控词表、Phase 1~3 请求/响应与 Draft/Domain DTO
 │   ├── tools/                     # 0-Token 确定性引擎（安全/代谢/硬过滤/饮食/Readiness/EMA 校准）
@@ -145,9 +147,10 @@ pulse-coach/
 │   │   ├── nodes/                 # Intake / SafetyTriage / Strategy / Planners / Validator / Hydration
 │   │   └── graphs/                # PlanGenerationGraph / VisionDietPipeline / AdaptiveLoops
 │   └── routers/                   # plans.py / diet.py / telemetry.py 三大业务路由
-├── tests/                         # 单元测试与真库 PostgreSQL 端到端集成测试（30 项全绿）
+├── tests/                         # 单元测试与真库 PostgreSQL 端到端集成测试
 ├── Dockerfile                     # 服务镜像（非 root UID 1000 / 端口 7860）
-├── docker-compose.yml             # 本地 PostgreSQL 16 容器编排
+├── docker-compose.yml             # PostgreSQL 16 与常驻教练服务（--profile app）编排
+├── LICENSE                        # MIT 许可证
 ├── .env.example                   # 环境变量配置模板
 └── pyproject.toml                 # uv 依赖、ruff 与 pytest 配置
 ```
@@ -158,10 +161,24 @@ pulse-coach/
 
 - [x] **Phase 1 · 后端核心闭环**：v2.0 架构基线、受控词表与三锚定 DTO、0-Token 确定性工具层、`PlanGenerationGraph`（`Send()` 并行 + 定向重跑 + `SafeFallback` + HITL）、BYOK/SSRF/防 IDOR 护栏、解耦式 SSE、PostgreSQL SSOT + Alembic + `AsyncPostgresSaver`
 - [x] **Phase 2 · 多模态饮食闭环**：`VisionDietPipeline`（VLM 餐食/营养表识别 + 本地查表精算 + 中式烹饪吸油拆封顶）、粗略快记双轨、本地时区预算扣减、防焦虑温和纠偏与服务端防篡改二次重算
-- [x] **Phase 3 · 个人主动式飞书教练 & 零成本部署包**：`coach_memories` 长期记忆表、日级 Readiness 调课微循环、周级防稀疏 EMA 抗噪校准、单窗口 `CoachOrchestrator`、主动式心跳静默/防骚扰引擎、飞书 WebSocket 长连接 + Card JSON 2.0 适配器、`Dockerfile` + GitHub Actions 心跳 + 零成本部署指南
+- [x] **Phase 3 · 个人主动式飞书教练 & 零成本部署包**：`coach_memories` 长期记忆表、日级 Readiness 调课微循环、周级防稀疏 EMA 抗噪校准、单窗口 `CoachOrchestrator`、主动式心跳静默/防骚扰引擎、飞书 WebSocket 长连接 + Card JSON 2.0 适配器、`Dockerfile` 与部署指南
+- [x] **飞书原生体验**：飞书内建档与方案确认、多维表格训练本、训练日历、置顶课表、每日改期与降载、周复盘、自由对话、动作手册与月报
+
+### 当前验证状态
+
+| 状态 | 功能 |
+| :--- | :--- |
+| 已在真实飞书环境跑通 | 建档、安全筛查、方案生成与确认，训练本 / 日历 / 置顶 / 动作手册同步 |
+| 仅有自动化测试覆盖，尚未完整真机验证 | 拍照与文字记餐入账、训练打卡、晨间签到与当日调课、月报、语音转写 |
+
+其余待确认事项见 [部署指南第十一节](./docs/FEISHU_DEPLOY.md)。食材营养数据暂未逐条标注来源，仅供估算。
 
 ---
 
 ## 免责声明
 
 Pulse-Coach 仅提供基于运动科学与营养学公开文献的通用健康参考，**不构成任何医疗诊断、处方或治疗建议**。如有心血管疾病、未控制高血压、急性伤病/术后康复或孕期等高危情况，请务必先咨询执业医师。
+
+## 许可证
+
+本项目基于 [MIT License](./LICENSE) 开源。

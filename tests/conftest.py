@@ -19,7 +19,7 @@ import pytest_asyncio
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
-    "postgresql+psycopg://postgres:postgres@localhost:5432/pulse_coach_test",
+    "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/pulse_coach_test",
 )
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["FEISHU_ENABLE_WS"] = "false"
@@ -27,6 +27,7 @@ os.environ["FEISHU_APP_ID"] = ""
 os.environ["FEISHU_APP_SECRET"] = ""
 os.environ["FEISHU_OWNER_OPEN_ID"] = ""
 os.environ["ASR_API_KEY"] = ""
+os.environ["AUTH_SECRET_KEY"] = "pytest-only-signing-secret-0123456789"
 
 
 def _ensure_test_database() -> None:
@@ -40,9 +41,7 @@ def _ensure_test_database() -> None:
         hide_password=False
     )
     with psycopg.connect(admin_dsn, autocommit=True) as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM pg_database WHERE datname = %s", (db_name,)
-        ).fetchone()
+        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (db_name,)).fetchone()
         if not exists:
             conn.execute(f'CREATE DATABASE "{db_name}"')
 

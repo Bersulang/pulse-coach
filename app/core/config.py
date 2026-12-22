@@ -29,11 +29,12 @@ class Settings(BaseSettings):
     asr_model: str = "whisper-1"
 
     # 鉴权签名密钥与 BYOK SSRF 策略（线上默认仅放行官方 Provider 白名单）
-    auth_secret_key: SecretStr = SecretStr("dev-only-change-me-in-production")
+    # 未配置时 HTTP 接口拒绝签发与验证 Bearer 凭证（见 common/security.py），飞书渠道不受影响
+    auth_secret_key: SecretStr = SecretStr("")
     allow_custom_byok_hosts: bool = False
 
     # PostgreSQL 持久化连接串（SQLAlchemy + psycopg3 异步/同步统一驱动）
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/pulse_coach"
+    database_url: str = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/pulse_coach"
 
     # Phase 3 飞书渠道长连接与定时任务心跳配置（默认空值确保本地开发与测试零阻断）
     feishu_app_id: str = ""

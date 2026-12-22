@@ -1,8 +1,10 @@
 [project]
 name = "pulse-coach"
 version = "0.1.0"
-description = "Add your description here"
+description = "每人自部署的飞书 AI 健身与营养教练（FastAPI + LangGraph + PostgreSQL）"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",

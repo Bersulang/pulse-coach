@@ -37,7 +37,7 @@ uv run alembic upgrade head   # 建表
 | :--- | :--- |
 | `LLM_API_KEY` | 必填。模型 API Key |
 | `LLM_BASE_URL` / `LLM_MODEL` | 可选，默认 DeepSeek |
-| `AUTH_SECRET_KEY` | 改成一串随机字符（如 `openssl rand -hex 32`） |
+| `AUTH_SECRET_KEY` | 只用飞书可以留空。要调用 HTTP 接口（如第六节的 Webhook 令牌）时，填至少 16 位随机字符（如 `openssl rand -hex 32`） |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 第三节创建应用后获得 |
 | `FEISHU_ENABLE_WS` | 填 `true` |
 

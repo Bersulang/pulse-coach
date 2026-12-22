@@ -128,13 +128,31 @@ def parse_byok_headers(
     return ByokCredentials(api_key=SecretStr(key), base_url=safe_url, model=model)
 
 
+# 签名密钥最短长度，以及曾出现在公开代码中的占位值（任何人都知道，等同于没有密钥）
+MIN_AUTH_SECRET_LENGTH = 16
+_PUBLIC_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
+    {"dev-only-change-me-in-production", "change-me-to-a-strong-random-secret"}
+)
+
+
+def _signing_secret() -> bytes:
+    """读取令牌签名密钥；未配置、过短或仍为公开占位值时拒绝服务，防止伪造凭证。"""
+    secret = settings.auth_secret_key.get_secret_value().strip()
+    if len(secret) < MIN_AUTH_SECRET_LENGTH or secret in _PUBLIC_PLACEHOLDER_SECRETS:
+        raise AppException(
+            ErrorCode.UNAUTHORIZED,
+            "服务端未配置安全的 AUTH_SECRET_KEY，HTTP 接口已停用；"
+            f"请在 .env 中设置至少 {MIN_AUTH_SECRET_LENGTH} 位的随机字符串后重启",
+        )
+    return secret.encode("utf-8")
+
+
 def issue_access_token(user_id: str, ttl_seconds: int = 86400) -> str:
     """签发轻量无状态 HMAC-SHA256 访问令牌（格式：base64(user_id:exp).sig）。"""
     exp = int(time.time()) + ttl_seconds
     payload = f"{user_id}:{exp}".encode()
     encoded = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
-    secret = settings.auth_secret_key.get_secret_value().encode("utf-8")
-    sig = hmac.new(secret, encoded.encode("ascii"), hashlib.sha256).hexdigest()
+    sig = hmac.new(_signing_secret(), encoded.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{encoded}.{sig}"
 
 
@@ -144,8 +162,7 @@ def verify_access_token(token: str) -> str:
         raise AppException(ErrorCode.UNAUTHORIZED, "无效的访问令牌格式")
 
     encoded, provided_sig = token.split(".", 1)
-    secret = settings.auth_secret_key.get_secret_value().encode("utf-8")
-    expected_sig = hmac.new(secret, encoded.encode("ascii"), hashlib.sha256).hexdigest()
+    expected_sig = hmac.new(_signing_secret(), encoded.encode("ascii"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(provided_sig, expected_sig):
         raise AppException(ErrorCode.UNAUTHORIZED, "访问令牌签名无效")
 
